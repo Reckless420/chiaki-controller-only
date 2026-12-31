@@ -1,4 +1,8 @@
-# Chiaki Controller — controller-only adaptor
+# Chiaki Controller — adaptor controller mod
+
+Controller-only adaptor + trigger mods (patch 02). App name
+stays **Chiaki Controller**, repo stays
+`Reckless420/chiaki-controller-only`.
 
 Ashton's ask (2026-12-30): *"Chiaki app for just controller
 connection only, non need for video on screen or buttons, and
@@ -95,6 +99,52 @@ while click-held, clear on pause/focus-loss/disconnect so
 nothing sticks. Status screen counts swipes/clicks and the
 session log records them (flushed line by line).
 
+## Trigger mods (adaptor controller mod, patch 02)
+
+Why: Ashton's DS4 triggers don't fully register most of the
+time in GTA 6 — driving (gas/brake) and working out (hold
+triggers in a zone, then slowly let go). Calibration is the
+main fix; hair triggers are for shooters.
+
+Each mod is its own toggle in Settings → **Adaptor
+controller mod — triggers**, **all default OFF = completely
+stock input**. No trigger swap, no profiles (both dropped in
+planning). Settings are set before connecting; the black
+status screen shows active mods plus live **raw % → output %**
+for L2/R2, so a screenshot proves what the mod did.
+
+- **Trigger calibration** — tap **Calibrate triggers** on
+  the black status screen, squeeze L2 + R2 fully a few times
+  in the 8-second window (triggers are suppressed while
+  capturing, so it can't drive/shoot in game). Each
+  trigger's real max is recorded and mapped to 100%, analog
+  travel preserved. Captured max is shown on screen and in
+  Settings; a max under 30% is rejected as a partial squeeze
+  (old calibration kept). Re-calibrate any time with the
+  button; Settings → Reset calibration forgets it.
+- **Deadzone + curve** — inner deadzone 0–30%, curve Linear /
+  Fast ramp / **Slow ramp** (default; finer mid-range for
+  holding the workout zone).
+- **Release smoothing** — strength 1–10 (default 5). Slow
+  let-go glides down evenly instead of dropping in
+  worn-trigger jumps; pressing is instant, full release and
+  big fast drops snap immediately, so no added lag when the
+  finger comes off.
+- **Hair L2 / Hair R2** — separate toggles, threshold slider
+  5–50% (default 10%, 3-point hysteresis). Slight press =
+  full. For shooters; leave off for GTA driving/workout.
+- **Rapid fire** — rate 5–20/sec (default 10), **only while
+  aiming (L2 held)** and R2 held; hip-fire stays normal,
+  stops instantly on either release. **Offline/story only,
+  never online.**
+
+Order of operations: calibration/saturation →
+deadzone/curve → hair override (per side) → release
+smoothing → rapid fire taps the final R2 output. No stuck
+inputs on disconnect/pause; touchpad/buttons/sticks
+untouched. Build identity: `1.10.1-controller2` on the
+status screen.
+
 ## Build
 
 GitHub Actions workflow `.github/workflows/android.yml`
@@ -125,6 +175,27 @@ audits, touchpad mapping model).
 6. If anything fails: screenshot the black status screen
    and send the session log (Settings → Logs).
 
+### Trigger-mod test steps (controller2)
+
+1. Settings → Adaptor controller mod: turn on **Trigger
+   calibration** only. Connect, tap **Calibrate triggers**,
+   squeeze L2+R2 fully a few times. Screen should show
+   captured max % (e.g. L2 max 72%). Screenshot it.
+2. GTA 6 driving: full gas and full brake should now reach
+   full (raw % tops out at your captured max, output hits
+   100%). Part-throttle should still feel smooth/analog.
+3. Turn on **Deadzone + curve** (Slow ramp) and **Release
+   smoothing** (5). Workout: hold in the zone, then slowly
+   let go — output % should glide down evenly, no jumps,
+   and snap to 0 when you fully let go.
+4. Offline/story shooter only: Hair L2 + Hair R2 on —
+   slight press = full. Rapid fire on — hold L2 + R2 taps
+   automatically, hip-fire (no L2) stays single, releasing
+   either stops it instantly.
+5. Turn everything off: triggers back to exactly stock.
+   Screenshot the status screen + session log if any stage
+   misbehaves (raw vs output % shows which stage).
+
 Unproven until that test: that the PS5 keeps the session up
 with audio+video disabled from Android (desktop libchiaki
 ships the same flag), touchpad feel, input latency, battery.
@@ -134,17 +205,22 @@ ships the same flag), touchpad feel, input latency, battery.
 - `fork-ready/` — standalone repo tree to upload as
   `Reckless420/chiaki-controller-only` (public, matching
   chiaki-aim-assist). Includes `.github/workflows/android.yml`.
-- `patches/01-controller-only.patch` — full diff from pristine
-  chiaki-ng 1.10.1 (40 files); `scripts/make-patch.py`
-  regenerates it, `scripts/verify.sh` checks fresh apply +
-  audits (204/204 at last run; no local Java/Android SDK, so
-  no local APK — GitHub Actions is the compile proof).
+- `patches/01-controller-only.patch` — controller-only diff
+  from pristine chiaki-ng 1.10.1 (40 files, uploaded, run #1
+  green). `patches/02-trigger-mods.patch` — trigger mods on
+  top of patch 01 (built locally, upload on Ashton's yes).
+  `scripts/make-patch02.py` regenerates patch 02,
+  `scripts/verify.sh` checks fresh apply of 01+02 + audits
+  incl. trigger input→output tables (no local Java/Android
+  SDK, so no local APK — GitHub Actions is the compile
+  proof, Ashton's S25+ is the feel proof).
 - `chiaki-controller-only-upload.zip` — zip of `fork-ready/`
   contents for the browser upload route.
 - `UPLOAD.md` — exact repo-creation/upload/build steps and
   current status.
 
-Status at last local check: built locally and audited;
-repo creation/upload/build pending the browser route (see
-UPLOAD.md). Nothing here is phone-proven until Ashton's
-S25+ test.
+Status: patch 01 uploaded to the separate public repo, run
+#1 green (compiled only), base adaptor S25+ test pending.
+Patch 02 (trigger mods, controller2) built locally and
+audited; upload/build only on Ashton's yes. Nothing is
+phone-proven until his S25+ test.
