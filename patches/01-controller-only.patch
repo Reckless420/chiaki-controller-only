@@ -1,0 +1,4233 @@
+# Patch 01 - Chiaki Controller: controller-only adaptor app
+#
+# Ashton (2026-12-30): "Chiaki app for just controller connection
+# only, non need for video on screen or buttons, and that the
+# touch pad works" / "So its just like an adaptor" / "Make it a
+# seperate fork too so doesnt mess with the others".
+#
+# Separate app (com.metallic.chiaki.controller, "Chiaki
+# Controller") and separate repo from frame-gen and aim-assist.
+# Stock chiaki-ng 1.10.1 base. No aim assist, no frame-gen.
+# - Black status screen only: no video surface, no on-screen
+#   buttons, touch-controls package deleted, stream settings
+#   removed. Connection/controller/touchpad counters +
+#   Disconnect, screen kept awake for pointer capture.
+# - Forced 640x360/30fps/2000kbps/H264 profile (Java + native)
+#   and libchiaki CHIAKI_AUDIO_VIDEO_DISABLED so takion drops
+#   AV packets before any decoder; decoders/Oboe removed from
+#   the build, discard sinks registered instead. PS5 still
+#   sends the minimal stream (Remote Play has no
+#   controller-only mode) - see README.
+# - DS4 touchpad swipe+click ported from aim-assist patches
+#   07/18 (pointer capture, exact source matching, fallback).
+# - Phone motion sensors off, session log flushed per line,
+#   input diagnostics on screen + in session log.
+# - .github/workflows/android.yml builds the debug APK.
+#
+# Apply to a clean chiaki-ng 1.10.1 tree from the repo root:
+#   patch -p1 < patches/01-controller-only.patch
+--- /dev/null
++++ b/.github/workflows/android.yml
+@@ -0,0 +1,77 @@
++# Build Chiaki Controller (controller-only adaptor) Android APK
++#
++# SEPARATE repo from frame-gen (Reckless420/chiaki-ng) and
++# aim-assist (Reckless420/chiaki-aim-assist): clean stock
++# chiaki-ng 1.10.1 + controller-only changes. No video on the
++# phone, no on-screen buttons, DS4 touchpad forwarded, play
++# on the TV. Debug APK Ashton can sideload on his S25+.
++#
++# Notes:
++#   - The stock build needs protoc (lib/protobuf CMake).
++#   - Release signing is intentionally NOT included: it needs
++#     a keystore and secrets. Debug APK is sideloadable.
++#   - Green here means compiled only, not phone-proven.
++
++name: Build Android APK
++
++on:
++  workflow_dispatch:
++  push:
++    paths:
++      - 'android/**'
++      - 'lib/**'
++      - 'CMakeLists.txt'
++      - '.github/workflows/android.yml'
++
++jobs:
++  build-android:
++    name: Build Android debug APK
++    runs-on: ubuntu-latest
++    steps:
++      - name: Checkout
++        uses: actions/checkout@v4
++        with:
++          submodules: recursive
++
++      - name: Set up JDK 17
++        uses: actions/setup-java@v5
++        with:
++          distribution: temurin
++          java-version: '17'
++
++      - name: Install Android SDK packages and NDK 28.2.13676358
++        env:
++          SDK_ROOT: ${{ github.workspace }}/android-sdk
++        run: |
++          export ANDROID_HOME="$SDK_ROOT"
++          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
++          if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
++            mkdir -p "$ANDROID_HOME/cmdline-tools"
++            cd /tmp
++            curl -sSL -o cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
++            unzip -q cmdtools.zip -d "$ANDROID_HOME/cmdline-tools"
++            mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
++          fi
++          yes | sdkmanager --licenses
++          yes | sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
++          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
++          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
++
++      - name: Install protoc (Protocol Buffers compiler)
++        run: |
++          sudo apt-get update
++          sudo apt-get install -y protobuf-compiler
++          protoc --version
++
++      - name: Build debug APK
++        working-directory: android
++        env:
++          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
++        run: ./gradlew assembleDebug --stacktrace
++
++      - name: Upload APK
++        uses: actions/upload-artifact@v4
++        with:
++          name: chiaki-controller-android-debug
++          path: android/app/build/outputs/apk/debug/*.apk
++          if-no-files-found: error
+--- a/README.md
++++ b/README.md
+@@ -1,25 +1,130 @@
++# Chiaki Controller — controller-only adaptor
+ 
+-![chiaki-ng Logo](gui/res/chiaking-logo.svg)
++Ashton's ask (2026-12-30): *"Chiaki app for just controller
++connection only, non need for video on screen or buttons, and
++that the touch pad works."* / *"So its just like an adaptor"*
+ 
+-# [chiaki-ng](https://chiaki-ng.github.io/chiaki-ng/)
++DS4 → S25+ phone (Bluetooth or USB) → WiFi Remote Play → PS5.
++He plays on the TV. The phone is only an adaptor: black status
++screen, no video, no on-screen game buttons, DS4 touchpad
++swipe + click forwarded to the game.
+ 
+-An open source PlayStation remote play project serving as the next-generation of Chiaki with improvements and ongoing support now that the original Chiaki project is in maintenance mode only. [Click here to see the accompanying site for documentation, updates and more](https://chiaki-ng.github.io/chiaki-ng/).
++Separate app and separate repo from frame-gen
++(`Reckless420/chiaki-ng`) and aim assist
++(`Reckless420/chiaki-aim-assist`), so it doesn't mess with
++either. Based on clean stock chiaki-ng 1.10.1. No aim assist,
++no frame generation, no anti-recoil.
+ 
+-## Discord
+-[chiaki-ng community Discord](https://discord.gg/tAMbRuwXDH)
++## Install / first use
+ 
+-## Official downloads
+-Only download chiaki-ng from these sources:
++- App name **Chiaki Controller**, applicationId
++  `com.metallic.chiaki.controller` — installs alongside his
++  other Chiaki builds without replacing them.
++- **Pair/register the PS5 in this app once** (separate app =
++  separate storage; registrations from the other Chiaki apps
++  do not carry over). Or export settings from another Chiaki
++  and import them here (Settings → Export/Import).
++- Connect the DS4 to the phone first (Bluetooth pairing or
++  USB), then tap the console. Black screen shows: connection
++  state, controller name, touchpad swipe/click counters,
++  build version, and a Disconnect button. Screenshot that
++  screen if something doesn't work — it shows which stage
++  failed.
++- Keep the phone screen on while playing. Pointer capture
++  (how the DS4 touchpad reaches the game instead of moving a
++  phone cursor) needs a focused window, so screen-off is
++  **not** promised. The screen is black and dim; that's the
++  battery saving.
+ 
+-- [GitHub Releases](https://github.com/chiaki-ng/chiaki-ng/releases)
+-- [Flathub](https://flathub.org/apps/io.github.streetpea.Chiaki4deck)
+-- winget: `winget install --id=StreetPea.chiaki-ng -e`
+-- Homebrew: `brew install --cask streetpea/streetpea/chiaki-ng`
++## How "controller-only" works (honest version)
+ 
+-Other websites offering chiaki-ng downloads, such as chiaki-ng.com, are not run by this project, and we can't vouch for the files they serve.
++Remote Play has no true controller-only mode: the PS5 still
++negotiates and sends a stream. This app makes it as small
++and as cheap as the protocol safely allows:
+ 
+-## Disclaimer
+-This project is not endorsed or certified by Sony Interactive Entertainment LLC.
++- **Forced profile** (not a setting, forced in Java
++  `Preferences.videoProfile` and again in native
++  `sessionCreate`): 640×360, 30 fps, 2000 kbps, H264 — the
++  smallest profile libchiaki defines (360p preset bitrate in
++  `lib/src/session.c`).
++- **Audio+video disabled**: native sets
++  `CHIAKI_AUDIO_VIDEO_DISABLED`, upstream libchiaki's own
++  flag (the desktop GUI's "Audio and Video Disabled"
++  setting). Takion drops video packets before parsing and
++  audio packets (except haptics) after parsing, so nothing
++  reaches a decoder. One upstream tweak: stock put
++  `max_fps=0` in the launch spec when video was disabled;
++  this build asks for a known 360p/30 profile instead
++  (`lib/src/session.c`).
++- **No decoders linked**: video-decoder, audio-decoder and
++  Oboe audio-output are removed from the build. Discard
++  sinks are registered instead (returning "processed" keeps
++  libchiaki's reference-frame/corrupt-frame/packet-stats
++  feedback working as stock; a NULL audio sink would leak
++  jitter-buffer frames in `audioreceiver.c`).
++- **No video surface, no touch controls**: the touch-controls
++  package, SurfaceView and stream settings are removed, not
++  just hidden. Settings left: registered hosts, swap
++  Cross/Circle, phone rumble, verbose log, logs,
++  export/import.
++- **Phone motion sensors off**: stock polled the phone gyro
++  at 250 Hz. The phone is an adaptor sitting still, so that
++  is removed. Android doesn't expose the DS4 gyro as a
++  gamepad axis, so gyro is not forwarded.
++- Rumble: PS5 rumble events vibrate the **phone** (stock
++  Android behaviour). DS4 rumble forwarding is not stock and
++  is not included.
+ 
+-Chiaki is a Free and Open Source Software Client for PlayStation 4 and PlayStation 5 Remote Play
+-for Linux, FreeBSD, OpenBSD, Android, macOS, Windows, Nintendo Switch and potentially even more platforms.
++So the PS5 still encodes/sends a minimal 360p stream over
++WiFi and the phone drops it — that network/PS5 cost cannot
++be removed over Remote Play. What is removed is all phone
++decode/render/audio work, the on-screen controls, and the
++sensor polling.
++
++## Touchpad
++
++Ported from the aim-assist project's patches 07/18 (which
++fixed the dead DS4 touchpad): pointer capture on the black
++status screen + generic-motion fallback, exact source
++matching (`SOURCE_MOUSE` / `SOURCE_MOUSE_RELATIVE` /
++`SOURCE_TOUCHPAD`, never a class mask that would hijack the
++touchscreen), relative movement accumulated into an absolute
++1920×942 PS touchpad touch, primary-button press =
++`BUTTON_TOUCHPAD` click, 150 ms stillness lift, no lift
++while click-held, clear on pause/focus-loss/disconnect so
++nothing sticks. Status screen counts swipes/clicks and the
++session log records them (flushed line by line).
++
++## Build
++
++GitHub Actions workflow `.github/workflows/android.yml`
++("Build Android APK", manual + push on android/lib paths)
++builds a debug APK artifact `chiaki-controller-android-debug`
++with JDK 17, SDK 35, NDK 28.2.13676358, CMake 3.22.1,
++minSdk 24 / targetSdk 35. Green = compiled only, **not**
++phone-proven. Local checks: `scripts/verify.sh` in the
++project folder (patch applies cleanly to pristine 1.10.1,
++audits, touchpad mapping model).
++
++## Test steps (S25+)
++
++1. Install APK, open **Chiaki Controller**, register the PS5
++   once (PS5: Settings → System → Remote Play → Link Device
++   for the PIN).
++2. DS4 connected to phone by Bluetooth. Tap the console.
++   Black screen should go Connecting → "Connected —
++   controller is live", controller name shown.
++3. On the TV: buttons, sticks, triggers, D-pad, Options,
++   Share, PS button.
++4. Touchpad: swipe and click in a game/menu that uses the
++   touchpad (e.g. map swipe / touchpad click). Phone screen
++   counters should go up; no mouse cursor should appear.
++5. Disconnect button on the phone ends the session cleanly;
++   reconnect works. Pull the DS4 Bluetooth mid-press:
++   nothing should stay stuck in the game.
++6. If anything fails: screenshot the black status screen
++   and send the session log (Settings → Logs).
++
++Unproven until that test: that the PS5 keeps the session up
++with audio+video disabled from Android (desktop libchiaki
++ships the same flag), touchpad feel, input latency, battery.
+--- a/android/app/CMakeLists.txt
++++ b/android/app/CMakeLists.txt
+@@ -7,19 +7,12 @@
+         src/main/cpp/chiaki-jni.c
+         src/main/cpp/log.h
+         src/main/cpp/log.c
+-        src/main/cpp/video-decoder.h
+-        src/main/cpp/video-decoder.c
+-        src/main/cpp/audio-decoder.h
+-        src/main/cpp/audio-decoder.c
+-        src/main/cpp/audio-output.h
+-        src/main/cpp/audio-output.cpp
+-        src/main/cpp/circular-fifo.hpp)
++        src/main/cpp/chiaki-jni.h)
++# Controller-only adaptor: video-decoder, audio-decoder and
++# audio-output (Oboe) are removed — nothing is decoded,
++# rendered or played on the phone.
+ target_link_libraries(chiaki-jni chiaki-lib)
+ 
+ find_library(ANDROID_LIB_LOG log)
+-find_library(ANDROID_LIB_MEDIANDK mediandk)
+ find_library(ANDROID_LIB_ANDROID android)
+-target_link_libraries(chiaki-jni "${ANDROID_LIB_LOG}" "${ANDROID_LIB_MEDIANDK}" "${ANDROID_LIB_ANDROID}")
+-
+-find_package (oboe REQUIRED CONFIG)
+-target_link_libraries(chiaki-jni oboe::oboe)
+\ No newline at end of file
++target_link_libraries(chiaki-jni "${ANDROID_LIB_LOG}" "${ANDROID_LIB_ANDROID}")
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -25,11 +25,11 @@
+     ndkVersion "28.2.13676358"
+ 
+     defaultConfig {
+-        applicationId "com.metallic.chiaki"
++        applicationId "com.metallic.chiaki.controller"
+         minSdk 24
+         targetSdk 35
+         versionCode 12
+-        versionName chiakiVersion
++        versionName "$chiakiVersion-controller1"
+         externalNativeBuild {
+             cmake {
+                 arguments "-DCHIAKI_ENABLE_TESTS=OFF",
+@@ -130,7 +130,6 @@
+     implementation libs.moshi
+     ksp libs.moshi.kotlin.codegen
+ 
+-    implementation libs.oboe
+ 
+     testImplementation 'junit:junit:4.13.2'
+ }
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -26,7 +26,7 @@
+         tools:ignore="GoogleAppIndexingWarning">
+ 
+         <provider
+-            android:authorities="com.metallic.chiaki.fileprovider"
++            android:authorities="com.metallic.chiaki.controller.fileprovider"
+             android:name="androidx.core.content.FileProvider"
+             android:grantUriPermissions="true"
+             android:exported="false">
+--- a/android/app/src/main/cpp/audio-decoder.c
++++ /dev/null
+@@ -1,205 +0,0 @@
+-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+-
+-#include "audio-decoder.h"
+-
+-#include <jni.h>
+-
+-#include <media/NdkMediaCodec.h>
+-#include <media/NdkMediaFormat.h>
+-
+-#include <string.h>
+-
+-#define INPUT_BUFFER_TIMEOUT_MS 10
+-
+-static void *android_chiaki_audio_decoder_output_thread_func(void *user);
+-static void android_chiaki_audio_decoder_header(ChiakiAudioHeader *header, void *user);
+-static void android_chiaki_audio_decoder_frame(uint8_t *buf, size_t buf_size, void *user);
+-
+-ChiakiErrorCode android_chiaki_audio_decoder_init(AndroidChiakiAudioDecoder *decoder, ChiakiLog *log)
+-{
+-	decoder->log = log;
+-	memset(&decoder->audio_header, 0, sizeof(decoder->audio_header));
+-	decoder->codec = NULL;
+-	decoder->timestamp_cur = 0;
+-
+-	decoder->cb_user = NULL;
+-	decoder->settings_cb = NULL;
+-	decoder->frame_cb = NULL;
+-
+-	return chiaki_mutex_init(&decoder->codec_mutex, true);
+-}
+-
+-void android_chiaki_audio_decoder_shutdown_codec(AndroidChiakiAudioDecoder *decoder)
+-{
+-	chiaki_mutex_lock(&decoder->codec_mutex);
+-	ssize_t codec_buf_index = AMediaCodec_dequeueInputBuffer(decoder->codec, -1);
+-	if(codec_buf_index >= 0)
+-	{
+-		CHIAKI_LOGI(decoder->log, "Audio Decoder sending EOS buffer");
+-		AMediaCodec_queueInputBuffer(decoder->codec, (size_t)codec_buf_index, 0, 0, decoder->timestamp_cur++, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+-	}
+-	else
+-		CHIAKI_LOGE(decoder->log, "Failed to get input buffer for shutting down Audio Decoder!");
+-	chiaki_mutex_unlock(&decoder->codec_mutex);
+-	chiaki_thread_join(&decoder->output_thread, NULL);
+-	AMediaCodec_delete(decoder->codec);
+-	decoder->codec = NULL;
+-}
+-
+-void android_chiaki_audio_decoder_fini(AndroidChiakiAudioDecoder *decoder)
+-{
+-	if(decoder->codec)
+-		android_chiaki_audio_decoder_shutdown_codec(decoder);
+-	chiaki_mutex_fini(&decoder->codec_mutex);
+-}
+-
+-void android_chiaki_audio_decoder_get_sink(AndroidChiakiAudioDecoder *decoder, ChiakiAudioSink *sink)
+-{
+-	sink->user = decoder;
+-	sink->header_cb = android_chiaki_audio_decoder_header;
+-	sink->frame_cb = android_chiaki_audio_decoder_frame;
+-}
+-
+-static void *android_chiaki_audio_decoder_output_thread_func(void *user)
+-{
+-	AndroidChiakiAudioDecoder *decoder = user;
+-
+-	while(1)
+-	{
+-		AMediaCodecBufferInfo info;
+-		ssize_t codec_buf_index = AMediaCodec_dequeueOutputBuffer(decoder->codec, &info, -1);
+-		if(codec_buf_index >= 0)
+-		{
+-			if(decoder->settings_cb)
+-			{
+-				size_t codec_buf_size;
+-				uint8_t *codec_buf = AMediaCodec_getOutputBuffer(decoder->codec, (size_t)codec_buf_index, &codec_buf_size);
+-				size_t samples_count = info.size / sizeof(int16_t);
+-				//CHIAKI_LOGD(decoder->log, "Got %llu samples => %f ms of audio", (unsigned long long)samples_count, 1000.0f * (float)(samples_count / 2) / (float)decoder->audio_header.rate);
+-				decoder->frame_cb((int16_t *)codec_buf, samples_count, decoder->cb_user);
+-			}
+-			AMediaCodec_releaseOutputBuffer(decoder->codec, (size_t)codec_buf_index, false);
+-			if(info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM)
+-			{
+-				CHIAKI_LOGI(decoder->log, "AMediaCodec for Audio Decoder reported EOS");
+-				break;
+-			}
+-		}
+-	}
+-
+-	CHIAKI_LOGI(decoder->log, "Audio Decoder Output Thread exiting");
+-
+-	return NULL;
+-}
+-
+-static void android_chiaki_audio_decoder_header(ChiakiAudioHeader *header, void *user)
+-{
+-	AndroidChiakiAudioDecoder *decoder = user;
+-	chiaki_mutex_lock(&decoder->codec_mutex);
+-	memcpy(&decoder->audio_header, header, sizeof(decoder->audio_header));
+-
+-	if(decoder->codec)
+-	{
+-		CHIAKI_LOGI(decoder->log, "Audio decoder already initialized, shutting down the old one");
+-		android_chiaki_audio_decoder_shutdown_codec(decoder);
+-	}
+-
+-	const char *mime = "audio/opus";
+-	decoder->codec = AMediaCodec_createDecoderByType(mime);
+-	if(!decoder->codec)
+-	{
+-		CHIAKI_LOGE(decoder->log, "Failed to create AMediaCodec for mime type %s", mime);
+-		goto beach;
+-	}
+-
+-	AMediaFormat *format = AMediaFormat_new();
+-	AMediaFormat_setString(format, AMEDIAFORMAT_KEY_MIME, mime);
+-	AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_CHANNEL_COUNT, header->channels);
+-	AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_SAMPLE_RATE, header->rate);
+-	// AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_PCM_ENCODING)
+-
+-	AMediaCodec_configure(decoder->codec, format, NULL, NULL, 0); // TODO: check result
+-	AMediaCodec_start(decoder->codec); // TODO: check result
+-
+-	AMediaFormat_delete(format);
+-
+-	ChiakiErrorCode err = chiaki_thread_create(&decoder->output_thread, android_chiaki_audio_decoder_output_thread_func, decoder);
+-	if(err != CHIAKI_ERR_SUCCESS)
+-	{
+-		CHIAKI_LOGE(decoder->log, "Failed to create output thread for AMediaCodec");
+-		AMediaCodec_delete(decoder->codec);
+-		decoder->codec = NULL;
+-	}
+-
+-	uint8_t opus_id_head[0x13];
+-	memcpy(opus_id_head, "OpusHead", 8);
+-	opus_id_head[0x8] = 1; // version
+-	opus_id_head[0x9] = header->channels;
+-	uint16_t pre_skip = 3840;
+-	opus_id_head[0xa] = (uint8_t)(pre_skip & 0xff);
+-	opus_id_head[0xb] = (uint8_t)(pre_skip >> 8);
+-	opus_id_head[0xc] = (uint8_t)(header->rate & 0xff);
+-	opus_id_head[0xd] = (uint8_t)((header->rate >> 0x8) & 0xff);
+-	opus_id_head[0xe] = (uint8_t)((header->rate >> 0x10) & 0xff);
+-	opus_id_head[0xf] = (uint8_t)(header->rate >> 0x18);
+-	uint16_t output_gain = 0;
+-	opus_id_head[0x10] = (uint8_t)(output_gain & 0xff);
+-	opus_id_head[0x11] = (uint8_t)(output_gain >> 8);
+-	opus_id_head[0x12] = 0; // channel map
+-	//AMediaFormat_setBuffer(format, AMEDIAFORMAT_KEY_CSD_0, opus_id_head, sizeof(opus_id_head));
+-	android_chiaki_audio_decoder_frame(opus_id_head, sizeof(opus_id_head), decoder);
+-
+-	uint64_t pre_skip_ns = 0;
+-	uint8_t csd1[8] = { (uint8_t)(pre_skip_ns & 0xff), (uint8_t)((pre_skip_ns >> 0x8) & 0xff), (uint8_t)((pre_skip_ns >> 0x10) & 0xff), (uint8_t)((pre_skip_ns >> 0x18) & 0xff),
+-						(uint8_t)((pre_skip_ns >> 0x20) & 0xff), (uint8_t)((pre_skip_ns >> 0x28) & 0xff), (uint8_t)((pre_skip_ns >> 0x30) & 0xff), (uint8_t)(pre_skip_ns >> 0x38)};
+-	android_chiaki_audio_decoder_frame(csd1, sizeof(csd1), decoder);
+-
+-	uint64_t pre_roll_ns = 0;
+-	uint8_t csd2[8] = { (uint8_t)(pre_roll_ns & 0xff), (uint8_t)((pre_roll_ns >> 0x8) & 0xff), (uint8_t)((pre_roll_ns >> 0x10) & 0xff), (uint8_t)((pre_roll_ns >> 0x18) & 0xff),
+-						(uint8_t)((pre_roll_ns >> 0x20) & 0xff), (uint8_t)((pre_roll_ns >> 0x28) & 0xff), (uint8_t)((pre_roll_ns >> 0x30) & 0xff), (uint8_t)(pre_roll_ns >> 0x38)};
+-	android_chiaki_audio_decoder_frame(csd2, sizeof(csd2), decoder);
+-
+-	if(decoder->settings_cb)
+-		decoder->settings_cb(header->channels, header->rate, decoder->cb_user);
+-
+-beach:
+-	chiaki_mutex_unlock(&decoder->codec_mutex);
+-}
+-
+-static void android_chiaki_audio_decoder_frame(uint8_t *buf, size_t buf_size, void *user)
+-{
+-	AndroidChiakiAudioDecoder *decoder = user;
+-	chiaki_mutex_lock(&decoder->codec_mutex);
+-
+-	if(!decoder->codec)
+-	{
+-		CHIAKI_LOGE(decoder->log, "Received audio data, but decoder is not initialized!");
+-		goto beach;
+-	}
+-
+-	while(buf_size > 0)
+-	{
+-		ssize_t codec_buf_index = AMediaCodec_dequeueInputBuffer(decoder->codec, INPUT_BUFFER_TIMEOUT_MS * 1000);
+-		if(codec_buf_index < 0)
+-		{
+-			CHIAKI_LOGE(decoder->log, "Failed to get input audio buffer");
+-			return;
+-		}
+-
+-		size_t codec_buf_size;
+-		uint8_t *codec_buf = AMediaCodec_getInputBuffer(decoder->codec, (size_t)codec_buf_index, &codec_buf_size);
+-		size_t codec_sample_size = buf_size;
+-		if(codec_sample_size > codec_buf_size)
+-		{
+-			CHIAKI_LOGD(decoder->log, "Sample is bigger than audio buffer, splitting");
+-			codec_sample_size = codec_buf_size;
+-		}
+-		memcpy(codec_buf, buf, codec_sample_size);
+-		AMediaCodec_queueInputBuffer(decoder->codec, (size_t)codec_buf_index, 0, codec_sample_size, decoder->timestamp_cur++, 0); // timestamp just raised by 1 for maximum realtime
+-		buf += codec_sample_size;
+-		buf_size -= codec_sample_size;
+-	}
+-
+-beach:
+-	chiaki_mutex_unlock(&decoder->codec_mutex);
+-}
+\ No newline at end of file
+--- a/android/app/src/main/cpp/audio-decoder.h
++++ /dev/null
+@@ -1,41 +0,0 @@
+-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+-
+-#ifndef CHIAKI_JNI_AUDIO_DECODER_H
+-#define CHIAKI_JNI_AUDIO_DECODER_H
+-
+-#include <jni.h>
+-
+-#include <chiaki/thread.h>
+-#include <chiaki/log.h>
+-#include <chiaki/audioreceiver.h>
+-
+-typedef void (*AndroidChiakiAudioDecoderSettingsCallback)(uint32_t channels, uint32_t rate, void *user);
+-typedef void (*AndroidChiakiAudioDecoderFrameCallback)(int16_t *buf, size_t samples_count, void *user);
+-
+-typedef struct android_chiaki_audio_decoder_t
+-{
+-	ChiakiLog *log;
+-	ChiakiAudioHeader audio_header;
+-
+-	ChiakiMutex codec_mutex;
+-	struct AMediaCodec *codec;
+-	uint64_t timestamp_cur;
+-	ChiakiThread output_thread;
+-
+-	AndroidChiakiAudioDecoderSettingsCallback settings_cb;
+-	AndroidChiakiAudioDecoderFrameCallback frame_cb;
+-	void *cb_user;
+-} AndroidChiakiAudioDecoder;
+-
+-ChiakiErrorCode android_chiaki_audio_decoder_init(AndroidChiakiAudioDecoder *decoder, ChiakiLog *log);
+-void android_chiaki_audio_decoder_fini(AndroidChiakiAudioDecoder *decoder);
+-void android_chiaki_audio_decoder_get_sink(AndroidChiakiAudioDecoder *decoder, ChiakiAudioSink *sink);
+-
+-static inline void android_chiaki_audio_decoder_set_cb(AndroidChiakiAudioDecoder *decoder, AndroidChiakiAudioDecoderSettingsCallback settings_cb, AndroidChiakiAudioDecoderFrameCallback frame_cb, void *user)
+-{
+-	decoder->settings_cb = settings_cb;
+-	decoder->frame_cb = frame_cb;
+-	decoder->cb_user = user;
+-}
+-
+-#endif
+\ No newline at end of file
+--- a/android/app/src/main/cpp/audio-output.cpp
++++ /dev/null
+@@ -1,124 +0,0 @@
+-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+-
+-#include "audio-output.h"
+-
+-#include "circular-buf.hpp"
+-
+-#include <chiaki/log.h>
+-#include <chiaki/thread.h>
+-
+-#include <oboe/Oboe.h>
+-
+-#define BUFFER_CHUNK_SIZE 1024
+-#define BUFFER_CHUNKS_COUNT 32
+-
+-using AudioBuffer = CircularBuffer<BUFFER_CHUNKS_COUNT, BUFFER_CHUNK_SIZE>;
+-
+-class AudioOutput;
+-
+-class AudioOutputCallback: public oboe::AudioStreamCallback
+-{
+-private:
+-	AudioOutput *audio_output;
+-
+-public:
+-	AudioOutputCallback(AudioOutput *audio_output) : audio_output(audio_output) {}
+-	oboe::DataCallbackResult onAudioReady(oboe::AudioStream *stream, void *audioData, int32_t numFrames) override;
+-	void onErrorBeforeClose(oboe::AudioStream *stream, oboe::Result error) override;
+-	void onErrorAfterClose(oboe::AudioStream *stream, oboe::Result error) override;
+-};
+-
+-struct AudioOutput
+-{
+-	ChiakiLog *log;
+-	oboe::ManagedStream stream;
+-	AudioOutputCallback stream_callback;
+-	AudioBuffer buf;
+-
+-	AudioOutput() : stream_callback(this) {}
+-};
+-
+-extern "C" void *android_chiaki_audio_output_new(ChiakiLog *log)
+-{
+-	auto r = new AudioOutput();
+-	r->log = log;
+-	return r;
+-}
+-
+-extern "C" void android_chiaki_audio_output_free(void *audio_output)
+-{
+-	if(!audio_output)
+-		return;
+-	auto ao = reinterpret_cast<AudioOutput *>(audio_output);
+-	ao->stream = nullptr;
+-	delete ao;
+-}
+-
+-extern "C" void android_chiaki_audio_output_settings(uint32_t channels, uint32_t rate, void *audio_output)
+-{
+-	auto ao = reinterpret_cast<AudioOutput *>(audio_output);
+-
+-	oboe::AudioStreamBuilder builder;
+-	builder.setPerformanceMode(oboe::PerformanceMode::LowLatency)
+-		->setSharingMode(oboe::SharingMode::Exclusive)
+-		->setFormat(oboe::AudioFormat::I16)
+-		->setChannelCount(channels)
+-		->setSampleRate(rate)
+-		->setCallback(&ao->stream_callback);
+-
+-	auto result = builder.openManagedStream(ao->stream);
+-	if(result == oboe::Result::OK)
+-		CHIAKI_LOGI(ao->log, "Audio Output opened Oboe stream");
+-	else
+-		CHIAKI_LOGE(ao->log, "Audio Output failed to open Oboe stream: %s", oboe::convertToText(result));
+-
+-	result = ao->stream->start();
+-	if(result == oboe::Result::OK)
+-		CHIAKI_LOGI(ao->log, "Audio Output started Oboe stream");
+-	else
+-		CHIAKI_LOGE(ao->log, "Audio Output failed to start Oboe stream: %s", oboe::convertToText(result));
+-}
+-
+-extern "C" void android_chiaki_audio_output_frame(int16_t *buf, size_t samples_count, void *audio_output)
+-{
+-	auto ao = reinterpret_cast<AudioOutput *>(audio_output);
+-
+-	size_t buf_size = samples_count * sizeof(int16_t);
+-	size_t pushed = ao->buf.Push(reinterpret_cast<uint8_t *>(buf), buf_size);
+-	if(pushed < buf_size)
+-		CHIAKI_LOGW(ao->log, "Audio Output Buffer Overflow!");
+-}
+-
+-oboe::DataCallbackResult AudioOutputCallback::onAudioReady(oboe::AudioStream *stream, void *audio_data, int32_t num_frames)
+-{
+-	if(stream->getFormat() != oboe::AudioFormat::I16)
+-	{
+-		CHIAKI_LOGE(audio_output->log, "Oboe stream has invalid format in callback");
+-		return oboe::DataCallbackResult::Stop;
+-	}
+-
+-	int32_t bytes_per_frame = stream->getBytesPerFrame();
+-	size_t buf_size_requested = static_cast<size_t>(bytes_per_frame * num_frames);
+-	auto buf = reinterpret_cast<uint8_t *>(audio_data);
+-
+-	size_t buf_size_delivered = audio_output->buf.Pop(buf, buf_size_requested);
+-	//CHIAKI_LOGW(audio_output->log, "Delivered %llu", (unsigned long long)buf_size_delivered);
+-
+-	if(buf_size_delivered < buf_size_requested)
+-	{
+-		CHIAKI_LOGV(audio_output->log, "Audio Output Buffer Underflow!");
+-		memset(buf + buf_size_delivered, 0, buf_size_requested - buf_size_delivered);
+-	}
+-
+-	return oboe::DataCallbackResult::Continue;
+-}
+-
+-void AudioOutputCallback::onErrorBeforeClose(oboe::AudioStream *stream, oboe::Result error)
+-{
+-	CHIAKI_LOGE(audio_output->log, "Oboe reported error before close: %s", oboe::convertToText(error));
+-}
+-
+-void AudioOutputCallback::onErrorAfterClose(oboe::AudioStream *stream, oboe::Result error)
+-{
+-	CHIAKI_LOGE(audio_output->log, "Oboe reported error after close: %s", oboe::convertToText(error));
+-}
+--- a/android/app/src/main/cpp/audio-output.h
++++ /dev/null
+@@ -1,22 +0,0 @@
+-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+-
+-#ifndef CHIAKI_JNI_AUDIO_OUTPUT_H
+-#define CHIAKI_JNI_AUDIO_OUTPUT_H
+-
+-#include <chiaki/log.h>
+-#include <stdint.h>
+-
+-#ifdef __cplusplus
+-extern "C" {
+-#endif
+-
+-void *android_chiaki_audio_output_new(ChiakiLog *log);
+-void android_chiaki_audio_output_free(void *audio_output);
+-void android_chiaki_audio_output_settings(uint32_t channels, uint32_t rate, void *audio_output);
+-void android_chiaki_audio_output_frame(int16_t *buf, size_t samples_count, void *audio_output);
+-
+-#ifdef __cplusplus
+-}
+-#endif
+-
+-#endif //CHIAKI_JNI_AUDIO_OUTPUT_H
+--- a/android/app/src/main/cpp/chiaki-jni.c
++++ b/android/app/src/main/cpp/chiaki-jni.c
+@@ -15,9 +15,6 @@
+ #include <linux/in6.h>
+ #include <arpa/inet.h>
+ 
+-#include "video-decoder.h"
+-#include "audio-decoder.h"
+-#include "audio-output.h"
+ #include "log.h"
+ #include "chiaki-jni.h"
+ 
+@@ -156,10 +153,48 @@
+ 	jfieldID java_controller_touch_y;
+ 	jfieldID java_controller_touch_id;
+ 
+-	AndroidChiakiVideoDecoder video_decoder;
+-	AndroidChiakiAudioDecoder audio_decoder;
+-	void *audio_output;
++	// Controller-only adaptor: no video/audio decoder, no
++	// audio output. Counters for the discard sinks below
++	// (only reached if AV packets get past takion, which
++	// drops them first when audio+video are disabled).
++	uint64_t discarded_video_frames;
++	uint64_t discarded_audio_frames;
+ } AndroidChiakiSession;
++
++// Discard sinks. Returning true marks the frame processed, so
++// libchiaki's reference-frame tracking and corrupt-frame /
++// packet-stats feedback keep working exactly as stock; we
++// just never decode or render anything. A NULL audio sink
++// would leak jitter-buffer frames in audioreceiver.c (the
++// deliver_owned_buf early-return), so a real sink that drops
++// frames is the safe option.
++static bool controller_only_video_sample(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user)
++{
++	(void)buf; (void)buf_size; (void)frames_lost; (void)frame_recovered;
++	AndroidChiakiSession *session = user;
++	session->discarded_video_frames++;
++	if(session->discarded_video_frames == 1 || session->discarded_video_frames % 300 == 0)
++		CHIAKI_LOGI(session->log, "ControllerOnly discarded video frame #%llu (no decode, no render)",
++			(unsigned long long)session->discarded_video_frames);
++	return true;
++}
++
++static void controller_only_audio_header(ChiakiAudioHeader *header, void *user)
++{
++	AndroidChiakiSession *session = user;
++	CHIAKI_LOGI(session->log, "ControllerOnly audio header channels=%d rate=%d (audio disabled, not decoding)",
++		(int)header->channels, (int)header->rate);
++}
++
++static void controller_only_audio_frame(uint8_t *buf, size_t buf_size, void *user)
++{
++	(void)buf; (void)buf_size;
++	AndroidChiakiSession *session = user;
++	session->discarded_audio_frames++;
++	if(session->discarded_audio_frames == 1 || session->discarded_audio_frames % 1000 == 0)
++		CHIAKI_LOGI(session->log, "ControllerOnly discarded audio frame #%llu (no decode, no output)",
++			(unsigned long long)session->discarded_audio_frames);
++}
+ 
+ static void android_chiaki_event_cb(ChiakiEvent *event, void *user)
+ {
+@@ -272,6 +307,25 @@
+ 
+ 	connect_info.video_profile_auto_downgrade = true;
+ 
++	// Controller-only adaptor, forced here in native code so
++	// no Java preference or imported setting can change it:
++	// smallest profile libchiaki defines (360p/30/2000/H264)
++	// and upstream's audio+video-disabled mode
++	// (CHIAKI_AUDIO_VIDEO_DISABLED, the same flag the desktop
++	// GUI's "Audio and Video Disabled" setting uses). Takion
++	// then drops video packets before parsing and audio
++	// packets (except haptics) after parsing, so nothing is
++	// decoded or rendered. The PS5 still sends the minimal
++	// stream — Remote Play has no controller-only mode.
++	connect_info.video_profile.width = 640;
++	connect_info.video_profile.height = 360;
++	connect_info.video_profile.max_fps = 30;
++	connect_info.video_profile.bitrate = 2000;
++	connect_info.video_profile.codec = CHIAKI_CODEC_H264;
++	connect_info.audio_video_disabled = CHIAKI_AUDIO_VIDEO_DISABLED;
++	CHIAKI_LOGI(log, "ControllerOnly mode: profile forced 640x360 fps=30 bitrate=2000 codec=H264 audio_video_disabled=%d",
++		(int)connect_info.audio_video_disabled);
++
+ 	session = CHIAKI_NEW(AndroidChiakiSession);
+ 	if(!session)
+ 	{
+@@ -280,35 +334,10 @@
+ 	}
+ 	memset(session, 0, sizeof(AndroidChiakiSession));
+ 	session->log = log;
+-	err = android_chiaki_video_decoder_init(&session->video_decoder, log, connect_info.video_profile.width, connect_info.video_profile.height,
+-			connect_info.ps5 ? connect_info.video_profile.codec : CHIAKI_CODEC_H264);
+-	if(err != CHIAKI_ERR_SUCCESS)
+-	{
+-		free(session);
+-		session = NULL;
+-		goto beach;
+-	}
+-
+-	err = android_chiaki_audio_decoder_init(&session->audio_decoder, log);
+-	if(err != CHIAKI_ERR_SUCCESS)
+-	{
+-		android_chiaki_video_decoder_fini(&session->video_decoder);
+-		free(session);
+-		session = NULL;
+-		goto beach;
+-	}
+-
+-	session->audio_output = android_chiaki_audio_output_new(log);
+-
+-	android_chiaki_audio_decoder_set_cb(&session->audio_decoder, android_chiaki_audio_output_settings, android_chiaki_audio_output_frame, session->audio_output);
+-
+ 	err = chiaki_session_init(&session->session, &connect_info, log);
+ 	if(err != CHIAKI_ERR_SUCCESS)
+ 	{
+ 		CHIAKI_LOGE(log, "JNI ChiakiSession failed to init");
+-		android_chiaki_video_decoder_fini(&session->video_decoder);
+-		android_chiaki_audio_decoder_fini(&session->audio_decoder);
+-		android_chiaki_audio_output_free(session->audio_output);
+ 		free(session);
+ 		session = NULL;
+ 		goto beach;
+@@ -347,10 +376,12 @@
+ 	session->java_controller_touch_id = E->GetFieldID(env, controller_touch_class, "id", "B");
+ 
+ 	chiaki_session_set_event_cb(&session->session, android_chiaki_event_cb, session);
+-	chiaki_session_set_video_sample_cb(&session->session, android_chiaki_video_decoder_video_sample, &session->video_decoder);
++	chiaki_session_set_video_sample_cb(&session->session, controller_only_video_sample, session);
+ 
+ 	ChiakiAudioSink audio_sink;
+-	android_chiaki_audio_decoder_get_sink(&session->audio_decoder, &audio_sink);
++	audio_sink.user = session;
++	audio_sink.header_cb = controller_only_audio_header;
++	audio_sink.frame_cb = controller_only_audio_frame;
+ 	chiaki_session_set_audio_sink(&session->session, &audio_sink);
+ 
+ beach:
+@@ -371,10 +402,10 @@
+ 	if(!session)
+ 		return;
+ 	CHIAKI_LOGI(session->log, "Shutting down JNI Session");
++	CHIAKI_LOGI(session->log, "ControllerOnly session end: discarded video=%llu audio=%llu",
++		(unsigned long long)session->discarded_video_frames,
++		(unsigned long long)session->discarded_audio_frames);
+ 	chiaki_session_fini(&session->session);
+-	android_chiaki_video_decoder_fini(&session->video_decoder);
+-	android_chiaki_audio_decoder_fini(&session->audio_decoder);
+-	android_chiaki_audio_output_free(session->audio_output);
+ 	E->DeleteGlobalRef(env, session->java_session);
+ 	E->DeleteGlobalRef(env, session->java_session_class);
+ 	CHIAKI_LOGI(session->log, "JNI Session has quit");
+@@ -406,8 +437,23 @@
+ 
+ JNIEXPORT void JNICALL JNI_FCN(sessionSetSurface)(JNIEnv *env, jobject obj, jlong ptr, jobject surface)
+ {
++	// Controller-only: there is no video surface. Kept as a
++	// no-op so the Java Session API stays stock-shaped.
++	(void)env; (void)obj; (void)ptr; (void)surface;
++}
++
++JNIEXPORT void JNICALL JNI_FCN(sessionLog)(JNIEnv *env, jobject obj, jlong ptr, jstring message_java)
++{
++	(void)obj;
+ 	AndroidChiakiSession *session = (AndroidChiakiSession *)ptr;
+-	android_chiaki_video_decoder_set_surface(&session->video_decoder, env, surface);
++	if(!session || !message_java)
++		return;
++	const char *message = E->GetStringUTFChars(env, message_java, NULL);
++	if(message)
++	{
++		CHIAKI_LOGI(session->log, "%s", message);
++		E->ReleaseStringUTFChars(env, message_java, message);
++	}
+ }
+ 
+ JNIEXPORT void JNICALL JNI_FCN(sessionSetControllerState)(JNIEnv *env, jobject obj, jlong ptr, jobject controller_state_java)
+--- a/android/app/src/main/cpp/circular-buf.hpp
++++ /dev/null
+@@ -1,138 +0,0 @@
+-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+-
+-#ifndef CHIAKI_JNI_CIRCULARBUF_HPP
+-#define CHIAKI_JNI_CIRCULARBUF_HPP
+-
+-#include "circular-fifo.hpp"
+-
+-#include <string.h>
+-#include <assert.h>
+-
+-#include <android/log.h>
+-
+-template<size_t ChunksCount, size_t ChunkSize>
+-class CircularBuffer
+-{
+-	static_assert(ChunksCount > 0, "ChunksCount > 0");
+-	static_assert(ChunkSize > 0, "ChunkSize > 0");
+-
+-	private:
+-		using Queue = memory_relaxed_aquire_release::CircularFifo<uint8_t *, ChunksCount>;
+-		Queue full_queue;
+-		Queue free_queue;
+-		uint8_t *buffer;
+-
+-		uint8_t *push_chunk;
+-		size_t push_chunk_size; // written bytes from the start of the chunk
+-
+-		uint8_t *pop_chunk;
+-		size_t pop_chunk_size; // remaining bytes until the end of the chunk
+-
+-		void FlushChunks()
+-		{
+-			for(size_t i=1; i<ChunksCount; i++)
+-				free_queue.push(buffer + i * ChunkSize);
+-
+-			push_chunk = buffer;
+-			push_chunk_size = 0;
+-
+-			pop_chunk = nullptr;
+-			pop_chunk_size = 0;
+-		}
+-
+-	public:
+-		CircularBuffer() : buffer(new uint8_t[ChunksCount * ChunkSize])
+-		{
+-			FlushChunks();
+-		}
+-
+-		~CircularBuffer()
+-		{
+-			delete [] buffer;
+-		}
+-
+-		/**
+-		 * Reset the entire Buffer.
+-		 * WARNING: Not thread-safe at all! Call only when no producer and consumer is running.
+-		 */
+-		void Flush()
+-		{
+-			full_queue = Queue();
+-			free_queue = Queue();
+-			FlushChunks();
+-		}
+-
+-		/**
+-		 * @return bytes that were pushed
+-		 */
+-		size_t Push(uint8_t *buf, size_t buf_size)
+-		{
+-			size_t pushed = 0;
+-			while(pushed < buf_size)
+-			{
+-				if(!push_chunk)
+-				{
+-					if(!free_queue.pop(push_chunk))
+-						push_chunk = nullptr;
+-					if(!push_chunk)
+-						return pushed;
+-					push_chunk_size = 0;
+-				}
+-
+-				size_t to_push = buf_size - pushed;
+-				size_t remaining_space = ChunkSize - push_chunk_size;
+-				if(to_push > remaining_space)
+-					to_push = remaining_space;
+-				memcpy(push_chunk + push_chunk_size, buf + pushed, to_push);
+-				pushed += to_push;
+-				push_chunk_size += to_push;
+-
+-				if(push_chunk_size == ChunkSize)
+-				{
+-					bool success = full_queue.push(push_chunk);
+-					assert(success); // We should have made the queues big enough
+-					push_chunk = nullptr;
+-				}
+-			}
+-
+-			return pushed;
+-		}
+-
+-		/**
+-		 * @return bytes that were popped
+-		 */
+-		size_t Pop(uint8_t *buf, size_t buf_size)
+-		{
+-			size_t popped = 0;
+-			while(popped < buf_size)
+-			{
+-				if(!pop_chunk)
+-				{
+-					if(!full_queue.pop(pop_chunk))
+-						pop_chunk = nullptr;
+-					if(!pop_chunk)
+-						return popped;
+-					pop_chunk_size = ChunkSize;
+-				}
+-
+-				size_t to_pop = buf_size - popped;
+-				if(to_pop > pop_chunk_size)
+-					to_pop = pop_chunk_size;
+-				memcpy(buf + popped, pop_chunk + (ChunkSize - pop_chunk_size), to_pop);
+-				popped += to_pop;
+-				pop_chunk_size -= to_pop;
+-
+-				if(pop_chunk_size == 0)
+-				{
+-					bool success = free_queue.push(pop_chunk);
+-					assert(success);// We should have made the queues big enough
+-					pop_chunk = nullptr;
+-				}
+-			}
+-
+-			return popped;
+-		}
+-};
+-
+-
+-#endif //CHIAKI_JNI_CIRCULARBUF_HPP
+--- a/android/app/src/main/cpp/circular-fifo.hpp
++++ /dev/null
+@@ -1,108 +0,0 @@
+-/* 
+-* Not any company's property but Public-Domain
+-* Do with source-code as you will. No requirement to keep this
+-* header if need to use it/change it/ or do whatever with it
+-*
+-* Note that there is No guarantee that this code will work 
+-* and I take no responsibility for this code and any problems you
+-* might get if using it. 
+-*
+-* Code & platform dependent issues with it was originally 
+-* published at http://www.kjellkod.cc/threadsafecircularqueue
+-* 2012-16-19  @author Kjell Hedström, hedstrom@kjellkod.cc */
+-
+-// should be mentioned the thinking of what goes where
+-// it is a "controversy" whether what is tail and what is head
+-// http://en.wikipedia.org/wiki/FIFO#Head_or_tail_first
+-
+-#ifndef CIRCULARFIFO_AQUIRE_RELEASE_H_
+-#define CIRCULARFIFO_AQUIRE_RELEASE_H_
+-
+-#include <atomic>
+-#include <cstddef>
+-namespace memory_relaxed_aquire_release {
+-template<typename Element, size_t Size> 
+-class CircularFifo{
+-public:
+-  enum { Capacity = Size+1 };
+-
+-  CircularFifo() : _tail(0), _head(0){}   
+-  virtual ~CircularFifo() {}
+-
+-  bool push(const Element& item); // pushByMOve?
+-  bool pop(Element& item);
+-
+-  bool wasEmpty() const;
+-  bool wasFull() const;
+-  bool isLockFree() const;
+-
+-private:
+-  size_t increment(size_t idx) const; 
+-
+-  std::atomic <size_t>  _tail;  // tail(input) index
+-  Element    _array[Capacity];
+-  std::atomic<size_t>   _head; // head(output) index
+-};
+-
+-template<typename Element, size_t Size>
+-bool CircularFifo<Element, Size>::push(const Element& item)
+-{	
+-  const auto current_tail = _tail.load(std::memory_order_relaxed); 
+-  const auto next_tail = increment(current_tail); 
+-  if(next_tail != _head.load(std::memory_order_acquire))                           
+-  {	
+-    _array[current_tail] = item;
+-    _tail.store(next_tail, std::memory_order_release); 
+-    return true;
+-  }
+-  
+-  return false; // full queue
+-
+-}
+-
+-
+-// Pop by Consumer can only update the head (load with relaxed, store with release)
+-//     the tail must be accessed with at least aquire
+-template<typename Element, size_t Size>
+-bool CircularFifo<Element, Size>::pop(Element& item)
+-{
+-  const auto current_head = _head.load(std::memory_order_relaxed);  
+-  if(current_head == _tail.load(std::memory_order_acquire)) 
+-    return false; // empty queue
+-
+-  item = _array[current_head]; 
+-  _head.store(increment(current_head), std::memory_order_release); 
+-  return true;
+-}
+-
+-template<typename Element, size_t Size>
+-bool CircularFifo<Element, Size>::wasEmpty() const
+-{
+-  // snapshot with acceptance of that this comparison operation is not atomic
+-  return (_head.load() == _tail.load()); 
+-}
+-
+-
+-// snapshot with acceptance that this comparison is not atomic
+-template<typename Element, size_t Size>
+-bool CircularFifo<Element, Size>::wasFull() const
+-{
+-  const auto next_tail = increment(_tail.load()); // aquire, we dont know who call
+-  return (next_tail == _head.load());
+-}
+-
+-
+-template<typename Element, size_t Size>
+-bool CircularFifo<Element, Size>::isLockFree() const
+-{
+-  return (_tail.is_lock_free() && _head.is_lock_free());
+-}
+-
+-template<typename Element, size_t Size>
+-size_t CircularFifo<Element, Size>::increment(size_t idx) const
+-{
+-  return (idx + 1) % Capacity;
+-}
+-
+-} // memory_relaxed_aquire_release
+-#endif /* CIRCULARFIFO_AQUIRE_RELEASE_H_ */
+--- a/android/app/src/main/cpp/log.c
++++ b/android/app/src/main/cpp/log.c
+@@ -4,6 +4,7 @@
+ 
+ #include <android/log.h>
+ 
++#include <stdio.h>
+ #include <string.h>
+ #include <errno.h>
+ #include <jni.h>
+@@ -68,6 +69,9 @@
+ 	}
+ 	fwrite(msg, strlen(msg), 1, f);
+ 	fwrite("\n", 1, 1, f);
++	// Flush every line: a truncated log must show where the
++	// app actually stopped, not where the buffer filled.
++	fflush(f);
+ }
+ 
+ ChiakiErrorCode android_chiaki_file_log_init(ChiakiLog *log, uint32_t level, const char *file)
+--- a/android/app/src/main/cpp/video-decoder.c
++++ /dev/null
+@@ -1,221 +0,0 @@
+-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+-
+-#include "video-decoder.h"
+-
+-#include <jni.h>
+-
+-#include <media/NdkMediaCodec.h>
+-#include <media/NdkMediaFormat.h>
+-#include <android/native_window_jni.h>
+-
+-#include <string.h>
+-
+-#define INPUT_BUFFER_TIMEOUT_MS 10
+-
+-static void *android_chiaki_video_decoder_output_thread_func(void *user);
+-
+-ChiakiErrorCode android_chiaki_video_decoder_init(AndroidChiakiVideoDecoder *decoder, ChiakiLog *log, int32_t target_width, int32_t target_height, ChiakiCodec codec)
+-{
+-	decoder->log = log;
+-	decoder->codec = NULL;
+-	decoder->timestamp_cur = 0;
+-	decoder->target_width = target_width;
+-	decoder->target_height = target_height;
+-	decoder->target_codec = codec;
+-	decoder->shutdown_output = false;
+-	return chiaki_mutex_init(&decoder->codec_mutex, false);
+-}
+-
+-static void kill_decoder(AndroidChiakiVideoDecoder *decoder)
+-{
+-	chiaki_mutex_lock(&decoder->codec_mutex);
+-	decoder->shutdown_output = true;
+-	ssize_t codec_buf_index = AMediaCodec_dequeueInputBuffer(decoder->codec, 1000);
+-	if(codec_buf_index >= 0)
+-	{
+-		CHIAKI_LOGI(decoder->log, "Video Decoder sending EOS buffer");
+-		AMediaCodec_queueInputBuffer(decoder->codec, (size_t)codec_buf_index, 0, 0, decoder->timestamp_cur++, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+-		AMediaCodec_stop(decoder->codec);
+-		chiaki_mutex_unlock(&decoder->codec_mutex);
+-		chiaki_thread_join(&decoder->output_thread, NULL);
+-	}
+-	else
+-	{
+-		CHIAKI_LOGE(decoder->log, "Failed to get input buffer for shutting down Video Decoder!");
+-		AMediaCodec_stop(decoder->codec);
+-		chiaki_mutex_unlock(&decoder->codec_mutex);
+-	}
+-	AMediaCodec_delete(decoder->codec);
+-	decoder->codec = NULL;
+-	decoder->shutdown_output = false;
+-}
+-
+-void android_chiaki_video_decoder_fini(AndroidChiakiVideoDecoder *decoder)
+-{
+-	if(decoder->codec)
+-		kill_decoder(decoder);
+-	chiaki_mutex_fini(&decoder->codec_mutex);
+-}
+-
+-void android_chiaki_video_decoder_set_surface(AndroidChiakiVideoDecoder *decoder, JNIEnv *env, jobject surface)
+-{
+-	chiaki_mutex_lock(&decoder->codec_mutex);
+-
+-	if(!surface)
+-	{
+-		if(decoder->codec)
+-		{
+-			kill_decoder(decoder);
+-			CHIAKI_LOGI(decoder->log, "Decoder shut down after surface was removed");
+-		}
+-		return;
+-	}
+-
+-	if(decoder->codec)
+-	{
+-#if __ANDROID_API__ >= 23
+-		CHIAKI_LOGI(decoder->log, "Video decoder already initialized, swapping surface");
+-		ANativeWindow *new_window = surface ? ANativeWindow_fromSurface(env, surface) : NULL;
+-		AMediaCodec_setOutputSurface(decoder->codec, new_window);
+-		ANativeWindow_release(decoder->window);
+-		decoder->window = new_window;
+-#else
+-		CHIAKI_LOGE(decoder->log, "Video Decoder already initialized");
+-#endif
+-		goto beach;
+-	}
+-
+-	decoder->window = ANativeWindow_fromSurface(env, surface);
+-
+-	const char *mime = chiaki_codec_is_h265(decoder->target_codec) ? "video/hevc" : "video/avc";
+-	CHIAKI_LOGI(decoder->log, "Initializing decoder with mime %s", mime);
+-
+-	decoder->codec = AMediaCodec_createDecoderByType(mime);
+-	if(!decoder->codec)
+-	{
+-		CHIAKI_LOGE(decoder->log, "Failed to create AMediaCodec for mime type %s", mime);
+-		goto error_surface;
+-	}
+-
+-	AMediaFormat *format = AMediaFormat_new();
+-	AMediaFormat_setString(format, AMEDIAFORMAT_KEY_MIME, mime);
+-	AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_WIDTH, decoder->target_width);
+-	AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_HEIGHT, decoder->target_height);
+-
+-	media_status_t r = AMediaCodec_configure(decoder->codec, format, decoder->window, NULL, 0);
+-	if(r != AMEDIA_OK)
+-	{
+-		CHIAKI_LOGE(decoder->log, "AMediaCodec_configure() failed: %d", (int)r);
+-		AMediaFormat_delete(format);
+-		goto error_codec;
+-	}
+-
+-	r = AMediaCodec_start(decoder->codec);
+-	AMediaFormat_delete(format);
+-	if(r != AMEDIA_OK)
+-	{
+-		CHIAKI_LOGE(decoder->log, "AMediaCodec_start() failed: %d", (int)r);
+-		goto error_codec;
+-	}
+-
+-	ChiakiErrorCode err = chiaki_thread_create(&decoder->output_thread, android_chiaki_video_decoder_output_thread_func, decoder);
+-	if(err != CHIAKI_ERR_SUCCESS)
+-	{
+-		CHIAKI_LOGE(decoder->log, "Failed to create output thread for AMediaCodec");
+-		goto error_codec;
+-	}
+-
+-	goto beach;
+-
+-error_codec:
+-	AMediaCodec_delete(decoder->codec);
+-	decoder->codec = NULL;
+-
+-error_surface:
+-	ANativeWindow_release(decoder->window);
+-	decoder->window = NULL;
+-
+-beach:
+-	chiaki_mutex_unlock(&decoder->codec_mutex);
+-}
+-
+-bool android_chiaki_video_decoder_video_sample(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user)
+-{
+-	bool r = true;
+-	AndroidChiakiVideoDecoder *decoder = user;
+-	chiaki_mutex_lock(&decoder->codec_mutex);
+-
+-	if(!decoder->codec)
+-	{
+-		CHIAKI_LOGE(decoder->log, "Received video data, but decoder is not initialized!");
+-		goto beach;
+-	}
+-
+-	while(buf_size > 0)
+-	{
+-		ssize_t codec_buf_index = AMediaCodec_dequeueInputBuffer(decoder->codec, INPUT_BUFFER_TIMEOUT_MS * 1000);
+-		if(codec_buf_index < 0)
+-		{
+-			CHIAKI_LOGE(decoder->log, "Failed to get input buffer");
+-			r = false;
+-			goto beach;
+-		}
+-
+-		size_t codec_buf_size;
+-		uint8_t *codec_buf = AMediaCodec_getInputBuffer(decoder->codec, (size_t)codec_buf_index, &codec_buf_size);
+-		size_t codec_sample_size = buf_size;
+-		if(codec_sample_size > codec_buf_size)
+-		{
+-			//CHIAKI_LOGD(decoder->log, "Sample is bigger than buffer, splitting");
+-			codec_sample_size = codec_buf_size;
+-		}
+-		memcpy(codec_buf, buf, codec_sample_size);
+-		media_status_t r = AMediaCodec_queueInputBuffer(decoder->codec, (size_t)codec_buf_index, 0, codec_sample_size, decoder->timestamp_cur++, 0); // timestamp just raised by 1 for maximum realtime
+-		if(r != AMEDIA_OK)
+-		{
+-			CHIAKI_LOGE(decoder->log, "AMediaCodec_queueInputBuffer() failed: %d", (int)r);
+-		}
+-		buf += codec_sample_size;
+-		buf_size -= codec_sample_size;
+-
+-	}
+-
+-beach:
+-	chiaki_mutex_unlock(&decoder->codec_mutex);
+-	return r;
+-}
+-
+-static void *android_chiaki_video_decoder_output_thread_func(void *user)
+-{
+-	AndroidChiakiVideoDecoder *decoder = user;
+-
+-	while(1)
+-	{
+-		AMediaCodecBufferInfo info;
+-		ssize_t status = AMediaCodec_dequeueOutputBuffer(decoder->codec, &info, -1);
+-		if(status >= 0)
+-		{
+-			AMediaCodec_releaseOutputBuffer(decoder->codec, (size_t)status, info.size != 0);
+-			if(info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM)
+-			{
+-				CHIAKI_LOGI(decoder->log, "AMediaCodec reported EOS");
+-				break;
+-			}
+-		}
+-		else
+-		{
+-			chiaki_mutex_lock(&decoder->codec_mutex);
+-			bool shutdown = decoder->shutdown_output;
+-			chiaki_mutex_unlock(&decoder->codec_mutex);
+-			if(shutdown)
+-			{
+-				CHIAKI_LOGI(decoder->log, "Video Decoder Output Thread detected shutdown after reported error");
+-				break;
+-			}
+-		}
+-	}
+-
+-	CHIAKI_LOGI(decoder->log, "Video Decoder Output Thread exiting");
+-
+-	return NULL;
+-}
+\ No newline at end of file
+--- a/android/app/src/main/cpp/video-decoder.h
++++ /dev/null
+@@ -1,33 +0,0 @@
+-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+-
+-#ifndef CHIAKI_JNI_VIDEO_DECODER_H
+-#define CHIAKI_JNI_VIDEO_DECODER_H
+-
+-#include <jni.h>
+-
+-#include <chiaki/thread.h>
+-#include <chiaki/log.h>
+-
+-typedef struct AMediaCodec AMediaCodec;
+-typedef struct ANativeWindow ANativeWindow;
+-
+-typedef struct android_chiaki_video_decoder_t
+-{
+-	ChiakiLog *log;
+-	ChiakiMutex codec_mutex;
+-	AMediaCodec *codec;
+-	ANativeWindow *window;
+-	uint64_t timestamp_cur;
+-	ChiakiThread output_thread;
+-	bool shutdown_output;
+-	int32_t target_width;
+-	int32_t target_height;
+-	ChiakiCodec target_codec;
+-} AndroidChiakiVideoDecoder;
+-
+-ChiakiErrorCode android_chiaki_video_decoder_init(AndroidChiakiVideoDecoder *decoder, ChiakiLog *log, int32_t target_width, int32_t target_height, ChiakiCodec codec);
+-void android_chiaki_video_decoder_fini(AndroidChiakiVideoDecoder *decoder);
+-void android_chiaki_video_decoder_set_surface(AndroidChiakiVideoDecoder *decoder, JNIEnv *env, jobject surface);
+-bool android_chiaki_video_decoder_video_sample(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user);
+-
+-#endif
+\ No newline at end of file
+--- a/android/app/src/main/java/com/metallic/chiaki/common/LogManager.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/common/LogManager.kt
+@@ -9,7 +9,7 @@
+ import java.util.*
+ import java.util.regex.Pattern
+ 
+-val fileProviderAuthority = "com.metallic.chiaki.fileprovider"
++val fileProviderAuthority = "com.metallic.chiaki.controller.fileprovider"
+ private const val baseDirName = "session_logs" // must be in sync with filepaths.xml
+ private val dateFormat = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss-SSS", Locale.US)
+ private const val filePrefix = "chiaki_session_"
+--- a/android/app/src/main/java/com/metallic/chiaki/common/Preferences.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/common/Preferences.kt
+@@ -64,30 +64,14 @@
+ 		get() = sharedPreferences.getBoolean(discoveryEnabledKey, true)
+ 		set(value) { sharedPreferences.edit().putBoolean(discoveryEnabledKey, value).apply() }
+ 
+-	val onScreenControlsEnabledKey get() = resources.getString(R.string.preferences_on_screen_controls_enabled_key)
+-	var onScreenControlsEnabled
+-		get() = sharedPreferences.getBoolean(onScreenControlsEnabledKey, true)
+-		set(value) { sharedPreferences.edit().putBoolean(onScreenControlsEnabledKey, value).apply() }
+ 
+-	val touchpadOnlyEnabledKey get() = resources.getString(R.string.preferences_touchpad_only_enabled_key)
+-	var touchpadOnlyEnabled
+-		get() = sharedPreferences.getBoolean(touchpadOnlyEnabledKey, false)
+-		set(value) { sharedPreferences.edit().putBoolean(touchpadOnlyEnabledKey, value).apply() }
+ 
+ 	val rumbleEnabledKey get() = resources.getString(R.string.preferences_rumble_enabled_key)
+ 	var rumbleEnabled
+ 		get() = sharedPreferences.getBoolean(rumbleEnabledKey, true)
+ 		set(value) { sharedPreferences.edit().putBoolean(rumbleEnabledKey, value).apply() }
+ 
+-	val motionEnabledKey get() = resources.getString(R.string.preferences_motion_enabled_key)
+-	var motionEnabled
+-		get() = sharedPreferences.getBoolean(motionEnabledKey, true)
+-		set(value) { sharedPreferences.edit().putBoolean(motionEnabledKey, value).apply() }
+ 
+-	val buttonHapticEnabledKey get() = resources.getString(R.string.preferences_button_haptic_enabled_key)
+-	var buttonHapticEnabled
+-		get() = sharedPreferences.getBoolean(buttonHapticEnabledKey, true)
+-		set(value) { sharedPreferences.edit().putBoolean(buttonHapticEnabledKey, value).apply() }
+ 
+ 	val logVerboseKey get() = resources.getString(R.string.preferences_log_verbose_key)
+ 	var logVerbose
+@@ -118,7 +102,7 @@
+ 	var bitrate
+ 		get() = sharedPreferences.getInt(bitrateKey, 0).let { if(it == 0) null else validateBitrate(it) }
+ 		set(value) { sharedPreferences.edit().putInt(bitrateKey, if(value != null) validateBitrate(value) else 0).apply() }
+-	val bitrateAuto get() = videoProfileDefaultBitrate.bitrate
++	val bitrateAuto get() = 2000
+ 	private val _bitrateAutoFlow by lazy { MutableStateFlow(bitrateAuto) }
+ 	val bitrateAutoFlow: StateFlow<Int> get() = _bitrateAutoFlow.asStateFlow()
+ 
+@@ -129,12 +113,21 @@
+ 		}  ?: codecDefault
+ 		set(value) { sharedPreferences.edit().putString(codecKey, value.value).apply() }
+ 
+-	private val videoProfileDefaultBitrate get() = ConnectVideoProfile.preset(resolution.preset, fps.preset, codec.codec)
+-	val videoProfile get() = videoProfileDefaultBitrate.let {
+-		val bitrate = bitrate
+-		if(bitrate == null)
+-			it
+-		else
+-			it.copy(bitrate = bitrate)
+-	}
++	// Controller-only adaptor: the stream profile is FORCED, not
++	// a setting. Remote Play still negotiates a video stream
++	// (there is no controller-only mode in the protocol), so we
++	// ask for the smallest profile libchiaki defines — 360p,
++	// 30 fps, 2000 kbps, H264 (the 360p preset bitrate in
++	// lib/src/session.c) — and the native side disables audio
++	// and video so packets are dropped before any decoder.
++	// The resolution/fps/bitrate/codec preferences above are
++	// kept only so old settings code still compiles; nothing
++	// in the UI exposes them and they cannot change this.
++	val videoProfile get() = ConnectVideoProfile(
++		width = 640,
++		height = 360,
++		maxFPS = 30,
++		bitrate = 2000,
++		codec = com.metallic.chiaki.lib.Codec.CODEC_H264
++	)
+ }
+\ No newline at end of file
+--- a/android/app/src/main/java/com/metallic/chiaki/lib/Chiaki.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/lib/Chiaki.kt
+@@ -93,6 +93,7 @@
+ 		@JvmStatic external fun sessionSetSurface(ptr: Long, surface: Surface?)
+ 		@JvmStatic external fun sessionSetControllerState(ptr: Long, controllerState: ControllerState)
+ 		@JvmStatic external fun sessionSetLoginPin(ptr: Long, pin: String)
++		@JvmStatic external fun sessionLog(ptr: Long, message: String)
+ 		@JvmStatic external fun discoveryServiceCreate(result: CreateResult, options: DiscoveryServiceOptions, javaService: DiscoveryService)
+ 		@JvmStatic external fun discoveryServiceFree(ptr: Long)
+ 		@JvmStatic external fun discoveryServiceWakeup(ptr: Long, host: String, userCredential: Long, ps5: Boolean)
+@@ -391,6 +392,14 @@
+ 	{
+ 		ChiakiNative.sessionSetLoginPin(nativePtr, pin)
+ 	}
++
++	// Controller-only diagnostics into the session log file
++	// (flushed line by line on the native side).
++	fun log(message: String)
++	{
++		if(nativePtr != 0L)
++			ChiakiNative.sessionLog(nativePtr, message)
++	}
+ }
+ 
+ data class DiscoveryHost(
+--- a/android/app/src/main/java/com/metallic/chiaki/session/StreamInput.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/session/StreamInput.kt
+@@ -1,7 +1,12 @@
++// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
++
+ package com.metallic.chiaki.session
+ 
+ import android.content.Context
+-import android.hardware.*
++import android.hardware.input.InputManager
++import android.os.Handler
++import android.os.Looper
++import android.util.Log
+ import android.view.*
+ import androidx.lifecycle.Lifecycle
+ import androidx.lifecycle.LifecycleObserver
+@@ -10,109 +15,377 @@
+ import com.metallic.chiaki.common.Preferences
+ import com.metallic.chiaki.lib.ControllerState
+ 
++/**
++ * Controller-only adaptor input: physical controller (DS4 over
++ * Bluetooth or USB) -> ControllerState -> Remote Play session.
++ *
++ * There are no on-screen touch controls in this app, and the
++ * phone's own motion sensors are not read (the phone is just an
++ * adaptor sitting still; polling its gyro at 250 Hz would only
++ * burn battery and spam controller updates). Android does not
++ * expose the DS4 gyro as a gamepad axis, so gyro is not forwarded.
++ *
++ * The DS4 touchpad handling (captured pointer + generic-motion
++ * fallback, exact source matching) is ported from the aim-assist
++ * project's patches 07/18, which fixed the dead touchpad caused
++ * by SOURCE_MOUSE_RELATIVE / SOURCE_TOUCHPAD events being
++ * rejected by a SOURCE_MOUSE mask check.
++ */
+ class StreamInput(val context: Context, val preferences: Preferences)
+ {
+ 	var controllerStateChangedCallback: ((ControllerState) -> Unit)? = null
+ 
++	// Diagnostics Ashton can screenshot: StreamSession forwards
++	// these lines into the session log, StreamActivity shows the
++	// counters on the black status screen.
++	var diagnosticsCallback: ((String) -> Unit)? = null
++
++	var touchpadMoveCount = 0
++		private set
++	var touchpadClickCount = 0
++		private set
++	var lastTouchX = -1
++		private set
++	var lastTouchY = -1
++		private set
++	var lastControllerName: String? = null
++		private set
++
++	private fun diag(message: String)
++	{
++		Log.i("ChiakiController", message)
++		try { diagnosticsCallback?.invoke(message) }
++		catch(t: Throwable) { Log.w("ChiakiController", "diagnostics callback failed: ${t.message}") }
++	}
++
+ 	val controllerState: ControllerState get()
+ 	{
+-		val controllerState = sensorControllerState or keyControllerState or motionControllerState
+-
+-		val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+-		@Suppress("DEPRECATION")
+-		when(windowManager.defaultDisplay.rotation)
+-		{
+-			Surface.ROTATION_90 -> {
+-				controllerState.accelX *= -1.0f
+-				controllerState.accelZ *= -1.0f
+-				controllerState.gyroX *= -1.0f
+-				controllerState.gyroZ *= -1.0f
+-				controllerState.orientX *= -1.0f
+-				controllerState.orientZ *= -1.0f
+-			}
+-			else -> {}
+-		}
+-
++		val controllerState = keyControllerState or motionControllerState
+ 		// prioritize motion controller's l2 and r2 over key
+ 		// (some controllers send only key, others both but key earlier than full press)
+ 		if(motionControllerState.l2State > 0U)
+ 			controllerState.l2State = motionControllerState.l2State
+ 		if(motionControllerState.r2State > 0U)
+ 			controllerState.r2State = motionControllerState.r2State
+-
+-		return controllerState or touchControllerState
+-	}
+-
+-	private val sensorControllerState = ControllerState() // from Motion Sensors
++		return controllerState or capturedTouchpadState
++	}
++
++	// Captured-pointer touchpad (DS4 touchpad acting as a phone
++	// mouse fix), ported from aim-assist patches 07/18. Android
++	// exposes the DS4 touchpad as a mouse-like pointer device:
++	// without this, swiping it moves a mouse cursor over the
++	// phone UI and its taps click things, instead of reaching
++	// the game as PS touchpad input. When pointer capture is
++	// active (set up in StreamActivity) the system cursor is
++	// hidden and the touchpad's relative movement arrives in
++	// onCapturedPointerEvent instead. We turn it back into an
++	// absolute PS touchpad touch (1920x942). A short stillness
++	// timeout lifts the touch, since a mouse-like device sends
++	// no explicit finger-up event.
++	private val capturedTouchpadState = ControllerState()
++	private var capturedTouchId: UByte? = null
++	private var capturedTouchX = ControllerState.TOUCHPAD_WIDTH.toFloat() / 2f
++	private var capturedTouchY = ControllerState.TOUCHPAD_HEIGHT.toFloat() / 2f
++	private val capturedTouchHandler = Handler(Looper.getMainLooper())
++	private val capturedTouchLiftRunnable = Runnable { liftCapturedTouch() }
++
++	// Generic-motion fallback only (pointer capture did not
++	// engage): AXIS_X/AXIS_Y there are the cursor's absolute
++	// position, not deltas, so remember the previous position
++	// and diff against it. Null until the first fallback event,
++	// which is ignored (nothing to diff against yet). Reset
++	// whenever the touch lifts or capture is cleared, so a
++	// re-entry at a different cursor spot cannot jump the touch.
++	private var fallbackPrevX: Float? = null
++	private var fallbackPrevY: Float? = null
++
++	// Exact source match, not a mask: the SOURCE_* constants pack
++	// class bits (pointer/trackball/position) in the low byte, so
++	// OR-ing them and masking also matched touchscreen and stylus
++	// (shared pointer class bit) and trackball (shared trackball
++	// class bit), hijacking their hover/move events as touchpad
++	// input.
++	private fun isTouchpadPointerSource(source: Int): Boolean =
++		source == InputDevice.SOURCE_MOUSE ||
++			source == InputDevice.SOURCE_MOUSE_RELATIVE ||
++			source == InputDevice.SOURCE_TOUCHPAD
++
++	// Post the stillness lift unless the touchpad button is being
++	// held (click-and-hold/drag): lifting then would drop the
++	// button and the touch mid-hold. The release handler posts
++	// the lift again once the button is up.
++	private fun scheduleCapturedTouchLift()
++	{
++		capturedTouchHandler.removeCallbacks(capturedTouchLiftRunnable)
++		if(capturedTouchpadState.buttons and ControllerState.BUTTON_TOUCHPAD == 0U)
++			capturedTouchHandler.postDelayed(capturedTouchLiftRunnable, 150)
++	}
++
++	private fun liftCapturedTouch()
++	{
++		capturedTouchId?.let { capturedTouchpadState.stopTouch(it) }
++		capturedTouchId = null
++		capturedTouchpadState.buttons = capturedTouchpadState.buttons and ControllerState.BUTTON_TOUCHPAD.inv()
++		controllerStateUpdated()
++	}
++
++	fun clearCapturedTouchpad()
++	{
++		capturedTouchHandler.removeCallbacks(capturedTouchLiftRunnable)
++		fallbackPrevX = null
++		fallbackPrevY = null
++		liftCapturedTouch()
++	}
++
++	// Called from the capturing view's OnCapturedPointerListener
++	// (set up in StreamActivity) while pointer capture is
++	// active, or routed here from onGenericMotionEvent when
++	// capture did not engage. Returns true when the event was
++	// consumed as PS touchpad input (so it never reaches the UI
++	// as a mouse click).
++	// fromGenericMotionFallback: only the AXIS_X/AXIS_Y handling
++	// differs (absolute cursor position there, deltas under
++	// capture).
++	fun onCapturedPointerEvent(event: MotionEvent, fromGenericMotionFallback: Boolean = false): Boolean
++	{
++		if(!isTouchpadPointerSource(event.source))
++			return false
++		event.device?.name?.let { lastControllerName = it }
++		when(event.actionMasked)
++		{
++			MotionEvent.ACTION_HOVER_MOVE, MotionEvent.ACTION_MOVE ->
++			{
++				var dx = event.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
++				var dy = event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
++				if(dx == 0f && dy == 0f)
++				{
++					if(fromGenericMotionFallback)
++					{
++						val absX = event.getAxisValue(MotionEvent.AXIS_X)
++						val absY = event.getAxisValue(MotionEvent.AXIS_Y)
++						val prevX = fallbackPrevX
++						val prevY = fallbackPrevY
++						fallbackPrevX = absX
++						fallbackPrevY = absY
++						if(prevX == null || prevY == null)
++							return true
++						dx = absX - prevX
++						dy = absY - prevY
++					}
++					else
++					{
++						dx = event.getAxisValue(MotionEvent.AXIS_X)
++						dy = event.getAxisValue(MotionEvent.AXIS_Y)
++					}
++				}
++				else if(fromGenericMotionFallback)
++				{
++					fallbackPrevX = event.getAxisValue(MotionEvent.AXIS_X)
++					fallbackPrevY = event.getAxisValue(MotionEvent.AXIS_Y)
++				}
++				if(fromGenericMotionFallback && dx == 0f && dy == 0f)
++					return true
++				capturedTouchX = (capturedTouchX + dx).coerceIn(0f, (ControllerState.TOUCHPAD_WIDTH - 1u).toFloat())
++				capturedTouchY = (capturedTouchY + dy).coerceIn(0f, (ControllerState.TOUCHPAD_HEIGHT - 1u).toFloat())
++				val x = capturedTouchX.toUInt().toUShort()
++				val y = capturedTouchY.toUInt().toUShort()
++				if(capturedTouchId == null)
++					capturedTouchId = capturedTouchpadState.startTouch(x, y)
++				else
++					capturedTouchpadState.setTouchPos(capturedTouchId!!, x, y)
++				touchpadMoveCount++
++				lastTouchX = x.toInt()
++				lastTouchY = y.toInt()
++				if(touchpadMoveCount == 1 || touchpadMoveCount % 100 == 0)
++					diag("ControllerOnly touchpad move #$touchpadMoveCount at $lastTouchX,$lastTouchY fallback=$fromGenericMotionFallback")
++				scheduleCapturedTouchLift()
++				controllerStateUpdated()
++				return true
++			}
++			// Touchpad click: captured mode documents
++			// ACTION_BUTTON_PRESS/RELEASE, but some builds deliver
++			// ACTION_DOWN/UP for the primary button instead.
++			// Handle both, primary button only.
++			MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_DOWN ->
++			{
++				if(fromGenericMotionFallback)
++				{
++					fallbackPrevX = event.getAxisValue(MotionEvent.AXIS_X)
++					fallbackPrevY = event.getAxisValue(MotionEvent.AXIS_Y)
++				}
++				val isPrimary = if(event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS)
++					event.actionButton == MotionEvent.BUTTON_PRIMARY
++				else
++					event.buttonState and MotionEvent.BUTTON_PRIMARY != 0 ||
++						event.actionButton == MotionEvent.BUTTON_PRIMARY
++				if(isPrimary)
++				{
++					if(capturedTouchId == null)
++						capturedTouchId = capturedTouchpadState.startTouch(
++							capturedTouchX.toUInt().toUShort(),
++							capturedTouchY.toUInt().toUShort())
++					capturedTouchHandler.removeCallbacks(capturedTouchLiftRunnable)
++					capturedTouchpadState.buttons = capturedTouchpadState.buttons or ControllerState.BUTTON_TOUCHPAD
++					touchpadClickCount++
++					lastTouchX = capturedTouchX.toInt()
++					lastTouchY = capturedTouchY.toInt()
++					diag("ControllerOnly touchpad click #$touchpadClickCount down at $lastTouchX,$lastTouchY")
++					controllerStateUpdated()
++					return true
++				}
++				return false
++			}
++			MotionEvent.ACTION_BUTTON_RELEASE, MotionEvent.ACTION_UP ->
++			{
++				if(fromGenericMotionFallback)
++				{
++					fallbackPrevX = event.getAxisValue(MotionEvent.AXIS_X)
++					fallbackPrevY = event.getAxisValue(MotionEvent.AXIS_Y)
++				}
++				val isPrimary = if(event.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE)
++					event.actionButton == MotionEvent.BUTTON_PRIMARY
++				else
++					capturedTouchpadState.buttons and ControllerState.BUTTON_TOUCHPAD != 0U &&
++						event.buttonState and MotionEvent.BUTTON_PRIMARY == 0
++				if(isPrimary)
++				{
++					capturedTouchpadState.buttons = capturedTouchpadState.buttons and ControllerState.BUTTON_TOUCHPAD.inv()
++					diag("ControllerOnly touchpad click up")
++					scheduleCapturedTouchLift()
++					controllerStateUpdated()
++					return true
++				}
++				return false
++			}
++			// Capture lost / pointer left without a release:
++			// lift now, otherwise the touch and button stick.
++			MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_HOVER_EXIT ->
++			{
++				capturedTouchHandler.removeCallbacks(capturedTouchLiftRunnable)
++				fallbackPrevX = null
++				fallbackPrevY = null
++				liftCapturedTouch()
++				return true
++			}
++			else -> return false
++		}
++	}
++
+ 	private val keyControllerState = ControllerState() // from KeyEvents
+ 	private val motionControllerState = ControllerState() // from MotionEvents
+-	var touchControllerState = ControllerState()
+-		set(value)
+-		{
+-			field = value
++
++	private val swapCrossMoon = preferences.swapCrossMoon
++
++	// Controller disconnect must clear held buttons/triggers/
++	// sticks immediately, or a DS4 dropping mid-press would
++	// leave inputs stuck on in the game.
++	fun clearControllerState()
++	{
++		try
++		{
++			keyControllerState.buttons = 0U
++			keyControllerState.l2State = 0U
++			keyControllerState.r2State = 0U
++			motionControllerState.buttons = 0U
++			motionControllerState.l2State = 0U
++			motionControllerState.r2State = 0U
++			motionControllerState.leftX = 0
++			motionControllerState.leftY = 0
++			motionControllerState.rightX = 0
++			motionControllerState.rightY = 0
++			clearCapturedTouchpad()
+ 			controllerStateUpdated()
+ 		}
+-
+-	private val swapCrossMoon = preferences.swapCrossMoon
+-
+-	private val sensorEventListener = object: SensorEventListener {
+-		override fun onSensorChanged(event: SensorEvent)
+-		{
+-			when(event.sensor.type)
+-			{
+-				Sensor.TYPE_ACCELEROMETER -> {
+-					sensorControllerState.accelX = event.values[1] / SensorManager.GRAVITY_EARTH
+-					sensorControllerState.accelY = event.values[2] / SensorManager.GRAVITY_EARTH
+-					sensorControllerState.accelZ = event.values[0] / SensorManager.GRAVITY_EARTH
+-				}
+-				Sensor.TYPE_GYROSCOPE -> {
+-					sensorControllerState.gyroX = event.values[1]
+-					sensorControllerState.gyroY = event.values[2]
+-					sensorControllerState.gyroZ = event.values[0]
+-				}
+-				Sensor.TYPE_ROTATION_VECTOR -> {
+-					val q = floatArrayOf(0f, 0f, 0f, 0f)
+-					SensorManager.getQuaternionFromVector(q, event.values)
+-					sensorControllerState.orientX = q[2]
+-					sensorControllerState.orientY = q[3]
+-					sensorControllerState.orientZ = q[1]
+-					sensorControllerState.orientW = q[0]
+-				}
+-				else -> return
+-			}
+-			controllerStateUpdated()
+-		}
+-
+-		override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) {}
+-	}
+-
+-	private val motionLifecycleObserver = object: LifecycleObserver {
++		catch(t: Throwable)
++		{
++			Log.w("ChiakiController", "clearControllerState failed: ${t.message}")
++		}
++	}
++
++	/** Name of a connected gamepad/joystick, for the status screen. */
++	fun currentControllerName(): String?
++	{
++		lastControllerName?.let { return it }
++		for(id in InputDevice.getDeviceIds())
++		{
++			val device = InputDevice.getDevice(id) ?: continue
++			val sources = device.sources
++			if(sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
++				sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK)
++				return device.name
++		}
++		return null
++	}
++
++	private val inputDeviceListener = object: InputManager.InputDeviceListener
++	{
++		override fun onInputDeviceAdded(deviceId: Int)
++		{
++			val name = InputDevice.getDevice(deviceId)?.name
++			diag("ControllerOnly input device added: $name")
++			diagnosticsCallback?.invoke("ControllerOnly device-added")
++		}
++		override fun onInputDeviceChanged(deviceId: Int) {}
++		override fun onInputDeviceRemoved(deviceId: Int)
++		{
++			diag("ControllerOnly input device removed, clearing controller state")
++			lastControllerName = null
++			clearControllerState()
++			diagnosticsCallback?.invoke("ControllerOnly device-removed")
++		}
++	}
++	private var inputDeviceListenerRegistered = false
++
++	private fun registerInputDeviceListener()
++	{
++		if(inputDeviceListenerRegistered)
++			return
++		try
++		{
++			val inputManager = context.getSystemService(Context.INPUT_SERVICE) as InputManager
++			inputManager.registerInputDeviceListener(inputDeviceListener, Handler(Looper.getMainLooper()))
++			inputDeviceListenerRegistered = true
++		}
++		catch(t: Throwable)
++		{
++			Log.w("ChiakiController", "InputDeviceListener failed: ${t.message}")
++		}
++	}
++
++	private fun unregisterInputDeviceListener()
++	{
++		if(!inputDeviceListenerRegistered)
++			return
++		try
++		{
++			val inputManager = context.getSystemService(Context.INPUT_SERVICE) as InputManager
++			inputManager.unregisterInputDeviceListener(inputDeviceListener)
++		}
++		catch(t: Throwable)
++		{
++			Log.w("ChiakiController", "InputDeviceListener unregister failed: ${t.message}")
++		}
++		inputDeviceListenerRegistered = false
++	}
++
++	private val lifecycleObserver = object: LifecycleObserver {
+ 		@OnLifecycleEvent(Lifecycle.Event.ON_RESUME)
+ 		fun onResume()
+ 		{
+-			val samplingPeriodUs = 4000
+-			val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+-			listOfNotNull(
+-				sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER),
+-				sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE),
+-				sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+-			).forEach {
+-				sensorManager.registerListener(sensorEventListener, it, samplingPeriodUs)
+-			}
++			registerInputDeviceListener()
+ 		}
+ 
+ 		@OnLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+ 		fun onPause()
+ 		{
+-			val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+-			sensorManager.unregisterListener(sensorEventListener)
++			unregisterInputDeviceListener()
++			clearControllerState()
+ 		}
+ 	}
+ 
+ 	fun observe(lifecycleOwner: LifecycleOwner)
+ 	{
+-		if(preferences.motionEnabled)
+-			lifecycleOwner.lifecycle.addObserver(motionLifecycleObserver)
++		lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+ 	}
+ 
+ 	private fun controllerStateUpdated()
+@@ -122,29 +395,27 @@
+ 
+ 	fun dispatchKeyEvent(event: KeyEvent): Boolean
+ 	{
+-		//Log.i("StreamSession", "key event $event")
+ 		if(event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP)
+ 			return false
++		event.device?.name?.let { lastControllerName = it }
+ 
+ 		when(event.keyCode)
+ 		{
+ 			KeyEvent.KEYCODE_BUTTON_L2 -> {
+ 				keyControllerState.l2State = if(event.action == KeyEvent.ACTION_DOWN) UByte.MAX_VALUE else 0U
++				controllerStateUpdated()
+ 				return true
+ 			}
+ 			KeyEvent.KEYCODE_BUTTON_R2 -> {
+ 				keyControllerState.r2State = if(event.action == KeyEvent.ACTION_DOWN) UByte.MAX_VALUE else 0U
++				controllerStateUpdated()
+ 				return true
+ 			}
+ 		}
+ 
+ 		val buttonMask: UInt = when(event.keyCode)
+ 		{
+-			// dpad handled by MotionEvents
+-			//KeyEvent.KEYCODE_DPAD_LEFT -> ControllerState.BUTTON_DPAD_LEFT
+-			//KeyEvent.KEYCODE_DPAD_RIGHT -> ControllerState.BUTTON_DPAD_RIGHT
+-			//KeyEvent.KEYCODE_DPAD_UP -> ControllerState.BUTTON_DPAD_UP
+-			//KeyEvent.KEYCODE_DPAD_DOWN -> ControllerState.BUTTON_DPAD_DOWN
++			// dpad handled by MotionEvents (hat axes)
+ 			KeyEvent.KEYCODE_BUTTON_A -> if(swapCrossMoon) ControllerState.BUTTON_MOON else ControllerState.BUTTON_CROSS
+ 			KeyEvent.KEYCODE_BUTTON_B -> if(swapCrossMoon) ControllerState.BUTTON_CROSS else ControllerState.BUTTON_MOON
+ 			KeyEvent.KEYCODE_BUTTON_X -> if(swapCrossMoon) ControllerState.BUTTON_PYRAMID else ControllerState.BUTTON_BOX
+@@ -175,8 +446,16 @@
+ 
+ 	fun onGenericMotionEvent(event: MotionEvent): Boolean
+ 	{
++		// If pointer capture did not engage, DS4 touchpad mouse
++		// events arrive here instead. Route them to the same
++		// touchpad handling and consume them so they never click
++		// the status UI.
++		if(isTouchpadPointerSource(event.source) &&
++			event.source and InputDevice.SOURCE_CLASS_JOYSTICK == 0)
++			return onCapturedPointerEvent(event, fromGenericMotionFallback = true)
+ 		if(event.source and InputDevice.SOURCE_CLASS_JOYSTICK != InputDevice.SOURCE_CLASS_JOYSTICK)
+ 			return false
++		event.device?.name?.let { lastControllerName = it }
+ 		fun Float.signedAxis() = (this * Short.MAX_VALUE).toInt().toShort()
+ 		fun Float.unsignedAxis() = (this * UByte.MAX_VALUE.toFloat()).toUInt().toUByte()
+ 		motionControllerState.leftX = event.getAxisValue(MotionEvent.AXIS_X).signedAxis()
+@@ -199,8 +478,7 @@
+ 					ControllerState.BUTTON_DPAD_UP).inv() or
+ 					dpadButtons
+ 		}
+-		//Log.i("StreamSession", "motionEvent => $motionControllerState")
+ 		controllerStateUpdated()
+ 		return true
+ 	}
+-}
+\ No newline at end of file
++}
+--- a/android/app/src/main/java/com/metallic/chiaki/session/StreamSession.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/session/StreamSession.kt
+@@ -2,9 +2,6 @@
+ 
+ package com.metallic.chiaki.session
+ 
+-import android.graphics.SurfaceTexture
+-import android.util.Log
+-import android.view.*
+ import androidx.lifecycle.LiveData
+ import androidx.lifecycle.MutableLiveData
+ import com.metallic.chiaki.common.LogManager
+@@ -18,6 +15,13 @@
+ data class StreamStateQuit(val reason: QuitReason, val reasonString: String?): StreamState()
+ data class StreamStateLoginPinRequest(val pinIncorrect: Boolean): StreamState()
+ 
++/**
++ * Controller-only session. No video surface is ever created or
++ * attached: the native side runs libchiaki with audio+video
++ * disabled (see chiaki-jni.c), so incoming AV packets are
++ * dropped in takion before any decoder, and only controller
++ * feedback, rumble events and session control flow.
++ */
+ class StreamSession(val connectInfo: ConnectInfo, val logManager: LogManager, val logVerbose: Boolean, val input: StreamInput)
+ {
+ 	var session: Session? = null
+@@ -28,23 +32,27 @@
+ 	private val _rumbleState = MutableLiveData<RumbleEvent>(RumbleEvent(0U, 0U))
+ 	val rumbleState: LiveData<RumbleEvent> get() = _rumbleState
+ 
+-	private var surfaceTexture: SurfaceTexture? = null
+-	private var surface: Surface? = null
++	// Status-screen refresh hook for input diagnostics.
++	var onDiagnostics: (() -> Unit)? = null
+ 
+ 	init
+ 	{
+ 		input.controllerStateChangedCallback = {
+ 			session?.setControllerState(it)
+ 		}
++		input.diagnosticsCallback = { message ->
++			session?.log(message)
++			onDiagnostics?.invoke()
++		}
+ 	}
+ 
+ 	fun shutdown()
+ 	{
++		input.clearControllerState()
+ 		session?.stop()
+ 		session?.dispose()
+ 		session = null
+ 		_state.value = StreamStateIdle
+-		//surfaceTexture?.release()
+ 	}
+ 
+ 	fun pause()
+@@ -61,11 +69,12 @@
+ 			val session = Session(connectInfo, logManager.createNewFile().file.absolutePath, logVerbose)
+ 			_state.value = StreamStateConnecting
+ 			session.eventCallback = this::eventCallback
++			this.session = session
++			session.log("ControllerOnly session created, profile=${connectInfo.videoProfile.width}x${connectInfo.videoProfile.height} fps=${connectInfo.videoProfile.maxFPS} bitrate=${connectInfo.videoProfile.bitrate} codec=${connectInfo.videoProfile.codec}")
+ 			session.start()
+-			val surface = surface
+-			if(surface != null)
+-				session.setSurface(surface)
+-			this.session = session
++			// Send the current (idle) controller state once so the
++			// PS5 starts from a known-clean state.
++			session.setControllerState(input.controllerState)
+ 		}
+ 		catch(e: CreateError)
+ 		{
+@@ -93,55 +102,8 @@
+ 		}
+ 	}
+ 
+-	fun attachToSurfaceView(surfaceView: SurfaceView)
+-	{
+-		surfaceView.holder.addCallback(object: SurfaceHolder.Callback {
+-			override fun surfaceCreated(holder: SurfaceHolder) { }
+-
+-			override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int)
+-			{
+-				val surface = holder.surface
+-				this@StreamSession.surface = surface
+-				session?.setSurface(surface)
+-			}
+-
+-			override fun surfaceDestroyed(holder: SurfaceHolder)
+-			{
+-				this@StreamSession.surface = null
+-				session?.setSurface(null)
+-			}
+-		})
+-	}
+-
+-	fun attachToTextureView(textureView: TextureView)
+-	{
+-		textureView.surfaceTextureListener = object: TextureView.SurfaceTextureListener {
+-			override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int)
+-			{
+-				if(surfaceTexture != null)
+-					return
+-				surfaceTexture = surface
+-				this@StreamSession.surface = Surface(surfaceTexture)
+-				session?.setSurface(Surface(surface))
+-			}
+-
+-			override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean
+-			{
+-				// return false if we want to keep the surface texture
+-				return surfaceTexture == null
+-			}
+-
+-			override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) { }
+-			override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+-		}
+-
+-		val surfaceTexture = surfaceTexture
+-		if(surfaceTexture != null)
+-			textureView.setSurfaceTexture(surfaceTexture)
+-	}
+-
+ 	fun setLoginPin(pin: String)
+ 	{
+ 		session?.setLoginPin(pin)
+ 	}
+-}
+\ No newline at end of file
++}
+--- a/android/app/src/main/java/com/metallic/chiaki/settings/SettingsFragment.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/settings/SettingsFragment.kt
+@@ -25,8 +25,6 @@
+ 		preferences.logVerboseKey -> preferences.logVerbose
+ 		preferences.swapCrossMoonKey -> preferences.swapCrossMoon
+ 		preferences.rumbleEnabledKey -> preferences.rumbleEnabled
+-		preferences.motionEnabledKey -> preferences.motionEnabled
+-		preferences.buttonHapticEnabledKey -> preferences.buttonHapticEnabled
+ 		else -> defValue
+ 	}
+ 
+@@ -37,8 +35,6 @@
+ 			preferences.logVerboseKey -> preferences.logVerbose = value
+ 			preferences.swapCrossMoonKey -> preferences.swapCrossMoon = value
+ 			preferences.rumbleEnabledKey -> preferences.rumbleEnabled = value
+-			preferences.motionEnabledKey -> preferences.motionEnabled = value
+-			preferences.buttonHapticEnabledKey -> preferences.buttonHapticEnabled = value
+ 		}
+ 	}
+ 
+@@ -93,36 +89,9 @@
+ 		preferenceManager.preferenceDataStore = DataStore(preferences)
+ 		setPreferencesFromResource(R.xml.preferences, rootKey)
+ 
+-		preferenceScreen.findPreference<ListPreference>(getString(R.string.preferences_resolution_key))?.let {
+-			it.entryValues = Preferences.resolutionAll.map { res -> res.value }.toTypedArray()
+-			it.entries = Preferences.resolutionAll.map { res -> getString(res.title) }.toTypedArray()
+-		}
+-
+-		preferenceScreen.findPreference<ListPreference>(getString(R.string.preferences_fps_key))?.let {
+-			it.entryValues = Preferences.fpsAll.map { fps -> fps.value }.toTypedArray()
+-			it.entries = Preferences.fpsAll.map { fps -> getString(fps.title) }.toTypedArray()
+-		}
+-
+-		val bitratePreference = preferenceScreen.findPreference<EditTextPreference>(getString(R.string.preferences_bitrate_key))
+-		val bitrateSummaryProvider = Preference.SummaryProvider<EditTextPreference> {
+-			preferences.bitrate?.toString() ?: getString(R.string.preferences_bitrate_auto, preferences.bitrateAuto)
+-		}
+-		bitratePreference?.let {
+-			it.summaryProvider = bitrateSummaryProvider
+-			it.setOnBindEditTextListener { editText ->
+-				editText.hint = getString(R.string.preferences_bitrate_auto, preferences.bitrateAuto)
+-				editText.inputType = InputType.TYPE_CLASS_NUMBER
+-				editText.setText(preferences.bitrate?.toString() ?: "")
+-			}
+-		}
+-		viewModel.bitrateAuto.observe(this, Observer {
+-			bitratePreference?.summaryProvider = bitrateSummaryProvider
+-		})
+-
+-		preferenceScreen.findPreference<ListPreference>(getString(R.string.preferences_codec_key))?.let {
+-			it.entryValues = Preferences.codecAll.map { codec -> codec.value }.toTypedArray()
+-			it.entries = Preferences.codecAll.map { codec -> getString(codec.title) }.toTypedArray()
+-		}
++		// Controller-only: no resolution/fps/bitrate/codec settings.
++		// The stream profile is forced in Preferences.videoProfile
++		// and again in native sessionCreate.
+ 
+ 		val registeredHostsPreference = preferenceScreen.findPreference<Preference>("registered_hosts")
+ 		viewModel.registeredHostsCount.observe(this, Observer {
+--- a/android/app/src/main/java/com/metallic/chiaki/stream/AspectRatioFrameLayout.kt
++++ /dev/null
+@@ -1,68 +0,0 @@
+-package com.metallic.chiaki.stream
+-
+-import android.content.Context
+-import android.util.AttributeSet
+-import android.widget.FrameLayout
+-
+-// see ExoPlayer's AspectRatioFrameLayout
+-class AspectRatioFrameLayout @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null): FrameLayout(context, attrs)
+-{
+-	companion object
+-	{
+-		private const val MAX_ASPECT_RATIO_DEFORMATION_FRACTION = 0.01f
+-	}
+-
+-	var aspectRatio = 0f
+-		set(value)
+-		{
+-			if(field != value)
+-			{
+-				field = value
+-				requestLayout()
+-			}
+-		}
+-
+-	var mode: TransformMode = TransformMode.FIT
+-		set(value)
+-		{
+-			if(field != value)
+-			{
+-				field = value
+-				requestLayout()
+-			}
+-		}
+-
+-	override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int)
+-	{
+-		super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+-		if(aspectRatio <= 0)
+-		{
+-			// Aspect ratio not set.
+-			return
+-		}
+-		var width = measuredWidth
+-		var height = measuredHeight
+-		val viewAspectRatio = width.toFloat() / height
+-		val aspectDeformation = aspectRatio / viewAspectRatio - 1
+-		if(Math.abs(aspectDeformation) <= MAX_ASPECT_RATIO_DEFORMATION_FRACTION)
+-			return
+-		when(mode)
+-		{
+-			TransformMode.ZOOM -> 
+-				if(aspectDeformation > 0)
+-					width = (height * aspectRatio).toInt()
+-				else
+-					height = (width / aspectRatio).toInt()
+-			TransformMode.FIT ->
+-				if(aspectDeformation > 0)
+-					height = (width / aspectRatio).toInt()
+-				else
+-					width = (height * aspectRatio).toInt()
+-			TransformMode.STRETCH -> {}
+-		}
+-		super.onMeasure(
+-			MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+-			MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY)
+-		)
+-	}
+-}
+--- a/android/app/src/main/java/com/metallic/chiaki/stream/StreamActivity.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/stream/StreamActivity.kt
+@@ -2,23 +2,15 @@
+ 
+ package com.metallic.chiaki.stream
+ 
+-import android.animation.Animator
+-import android.animation.AnimatorListenerAdapter
+ import android.app.AlertDialog
+-import android.graphics.Matrix
+ import android.os.*
+ import android.view.*
+ import android.widget.EditText
+ import androidx.appcompat.app.AppCompatActivity
+ import androidx.core.content.IntentCompat
+-import androidx.lifecycle.lifecycleScope
+-import androidx.core.view.ViewCompat
+ import androidx.core.view.WindowCompat
+ import androidx.core.view.WindowInsetsCompat
+ import androidx.core.view.WindowInsetsControllerCompat
+-import androidx.core.view.isGone
+-import androidx.core.view.isVisible
+-import androidx.fragment.app.Fragment
+ import androidx.lifecycle.*
+ import com.google.android.material.dialog.MaterialAlertDialogBuilder
+ import com.metallic.chiaki.R
+@@ -26,14 +18,7 @@
+ import com.metallic.chiaki.common.ext.viewModelFactory
+ import com.metallic.chiaki.databinding.ActivityStreamBinding
+ import com.metallic.chiaki.lib.ConnectInfo
+-import com.metallic.chiaki.lib.ConnectVideoProfile
+ import com.metallic.chiaki.session.*
+-import com.metallic.chiaki.touchcontrols.DefaultTouchControlsFragment
+-import com.metallic.chiaki.touchcontrols.TouchControlsFragment
+-import com.metallic.chiaki.touchcontrols.TouchpadOnlyFragment
+-import kotlinx.coroutines.Job
+-import kotlinx.coroutines.flow.launchIn
+-import kotlinx.coroutines.flow.onEach
+ import kotlin.math.min
+ 
+ private sealed class DialogContents
+@@ -41,19 +26,88 @@
+ private object CreateErrorDialog: DialogContents()
+ private object PinRequestDialog: DialogContents()
+ 
++/**
++ * Controller-only adaptor screen: black status only.
++ *
++ * No video surface, no on-screen game buttons, no touch
++ * controls. The phone forwards the physical controller to the
++ * PS5 over Remote Play and Ashton plays on the TV. The screen
++ * stays awake (layout keepScreenOn + FLAG_KEEP_SCREEN_ON)
++ * because pointer capture for the DS4 touchpad needs a focused
++ * window — screen-off operation is NOT promised.
++ */
+ class StreamActivity : AppCompatActivity()
+ {
+ 	companion object
+ 	{
+ 		const val EXTRA_CONNECT_INFO = "connect_info"
+-		private const val HIDE_UI_TIMEOUT_MS = 2000L
+ 	}
+ 
+ 	private lateinit var viewModel: StreamViewModel
+ 	private lateinit var binding: ActivityStreamBinding
+ 	private lateinit var insetsController: WindowInsetsControllerCompat
+ 
+-	private val uiVisibilityHandler = Handler(Looper.getMainLooper())
++	// True while this screen wants pointer capture (DS4 touchpad
++	// routed to the game instead of moving a phone cursor).
++	private var pointerCaptureWanted = false
++
++	private fun setupPointerCapture()
++	{
++		binding.root.isFocusable = true
++		binding.root.isFocusableInTouchMode = true
++		// Pointer capture APIs are API 26+; minSdk is 24, so
++		// guard them (Ashton's S25+ is far above this, and the
++		// generic-motion fallback covers older devices).
++		if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
++			binding.root.setOnCapturedPointerListener { _, event ->
++				viewModel.input.onCapturedPointerEvent(event)
++			}
++		binding.root.setOnFocusChangeListener { _, hasFocus ->
++			if(hasFocus)
++				requestPointerCapture()
++		}
++	}
++
++	private fun requestPointerCapture()
++	{
++		if(!pointerCaptureWanted)
++			return
++		// Post it: requestPointerCapture silently does nothing if
++		// the view is not attached/focused yet (onResume can run
++		// before that). Ported from aim-assist patch 18.
++		binding.root.post {
++			if(!pointerCaptureWanted)
++				return@post
++			binding.root.isFocusable = true
++			binding.root.isFocusableInTouchMode = true
++			binding.root.requestFocus()
++			if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
++				binding.root.requestPointerCapture()
++		}
++	}
++
++	private fun updateStatus()
++	{
++		try
++		{
++			val input = viewModel.input
++			val controllerName = input.currentControllerName()
++			binding.controllerText.text = if(controllerName != null)
++				getString(R.string.controller_only_controller, controllerName)
++			else
++				getString(R.string.controller_only_no_controller)
++			binding.touchpadText.text = if(input.touchpadMoveCount == 0 && input.touchpadClickCount == 0)
++				getString(R.string.controller_only_touchpad_none)
++			else
++				getString(R.string.controller_only_touchpad_seen,
++					input.touchpadMoveCount, input.touchpadClickCount,
++					input.lastTouchX, input.lastTouchY)
++		}
++		catch(t: Throwable)
++		{
++			android.util.Log.w("StreamActivity", "status update failed: ${t.message}")
++		}
++	}
+ 
+ 	override fun onCreate(savedInstanceState: Bundle?)
+ 	{
+@@ -74,51 +128,35 @@
+ 
+ 		binding = ActivityStreamBinding.inflate(layoutInflater)
+ 		setContentView(binding.root)
+-
++		setupPointerCapture()
++
++		window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+ 		WindowCompat.setDecorFitsSystemWindows(window, false)
+ 		insetsController = WindowCompat.getInsetsController(window, window.decorView)
+ 		insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+ 
+-		ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { _, insets ->
+-			val systemBars = insets.isVisible(WindowInsetsCompat.Type.systemBars())
+-			if(systemBars)
+-				showOverlay()
+-			else
+-				hideOverlay()
+-			insets
+-		}
+-
+-		viewModel.onScreenControlsEnabled.observe(this, Observer {
+-			if(binding.onScreenControlsSwitch.isChecked != it)
+-				binding.onScreenControlsSwitch.isChecked = it
+-			if(binding.onScreenControlsSwitch.isChecked)
+-				binding.touchpadOnlySwitch.isChecked = false
+-		})
+-		binding.onScreenControlsSwitch.setOnCheckedChangeListener { _, isChecked ->
+-			viewModel.setOnScreenControlsEnabled(isChecked)
+-			showOverlay()
+-		}
+-
+-		viewModel.touchpadOnlyEnabled.observe(this, Observer {
+-			if(binding.touchpadOnlySwitch.isChecked != it)
+-				binding.touchpadOnlySwitch.isChecked = it
+-			if(binding.touchpadOnlySwitch.isChecked)
+-				binding.onScreenControlsSwitch.isChecked = false
+-		})
+-		binding.touchpadOnlySwitch.setOnCheckedChangeListener { _, isChecked ->
+-			viewModel.setTouchpadOnlyEnabled(isChecked)
+-			showOverlay()
+-		}
+-
+-		binding.displayModeToggle.addOnButtonCheckedListener { _, _, _ ->
+-			adjustStreamViewAspect()
+-			showOverlay()
+-		}
+-
+-		//viewModel.session.attachToTextureView(textureView)
+-		viewModel.session.attachToSurfaceView(binding.surfaceView)
++		// Build identity on screen so a screenshot proves which
++		// build was tested.
++		try
++		{
++			val versionName = packageManager.getPackageInfo(packageName, 0).versionName
++			binding.versionText.text = getString(R.string.controller_only_version, versionName ?: "?")
++		}
++		catch(t: Throwable)
++		{
++			binding.versionText.text = ""
++		}
++
++		binding.disconnectButton.setOnClickListener {
++			viewModel.session.shutdown()
++			finish()
++		}
++
++		viewModel.session.onDiagnostics = {
++			runOnUiThread { updateStatus() }
++		}
+ 		viewModel.session.state.observe(this, Observer { this.stateChanged(it) })
+-		adjustStreamViewAspect()
++		updateStatus()
+ 
+ 		if(Preferences(this).rumbleEnabled)
+ 		{
+@@ -131,94 +169,53 @@
+ 				if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+ 					vibrator.vibrate(VibrationEffect.createOneShot(1000, amplitude))
+ 				else
++					@Suppress("DEPRECATION")
+ 					vibrator.vibrate(1000)
+ 			})
+ 		}
+ 	}
+ 
+-	private var controlsJob: Job? = null
+-
+-	override fun onAttachFragment(fragment: Fragment)
+-	{
+-		super.onAttachFragment(fragment)
+-		if(fragment is TouchControlsFragment)
+-		{
+-			controlsJob?.cancel()
+-			controlsJob = fragment.controllerState
+-				.onEach { viewModel.input.touchControllerState = it }
+-				.launchIn(lifecycleScope)
+-			fragment.onScreenControlsEnabled = viewModel.onScreenControlsEnabled
+-			if(fragment is TouchpadOnlyFragment)
+-				fragment.touchpadOnlyEnabled = viewModel.touchpadOnlyEnabled
+-		}
+-	}
+-
+ 	override fun onResume()
+ 	{
+ 		super.onResume()
+ 		hideSystemUI()
++		pointerCaptureWanted = true
++		requestPointerCapture()
+ 		viewModel.session.resume()
++		updateStatus()
+ 	}
+ 
+ 	override fun onPause()
+ 	{
+ 		super.onPause()
++		pointerCaptureWanted = false
++		if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
++			binding.root.releasePointerCapture()
++		viewModel.input.clearCapturedTouchpad()
+ 		viewModel.session.pause()
+ 	}
+ 
+-	override fun onDestroy()
+-	{
+-		super.onDestroy()
+-		controlsJob?.cancel()
++	override fun onWindowFocusChanged(hasFocus: Boolean)
++	{
++		super.onWindowFocusChanged(hasFocus)
++		if(hasFocus)
++		{
++			hideSystemUI()
++			requestPointerCapture()
++		}
++		else
++			viewModel.input.clearCapturedTouchpad()
++	}
++
++	private fun hideSystemUI()
++	{
++		insetsController.hide(WindowInsetsCompat.Type.systemBars())
+ 	}
+ 
+ 	private fun reconnect()
+ 	{
+ 		viewModel.session.shutdown()
+ 		viewModel.session.resume()
+-	}
+-
+-	private val hideSystemUIRunnable = Runnable { hideSystemUI() }
+-
+-	private fun showOverlay()
+-	{
+-		binding.overlay.isVisible = true
+-		binding.overlay.animate()
+-			.alpha(1.0f)
+-			.setListener(object: AnimatorListenerAdapter()
+-			{
+-				override fun onAnimationEnd(animation: Animator)
+-				{
+-					binding.overlay.alpha = 1.0f
+-				}
+-			})
+-		uiVisibilityHandler.removeCallbacks(hideSystemUIRunnable)
+-		uiVisibilityHandler.postDelayed(hideSystemUIRunnable, HIDE_UI_TIMEOUT_MS)
+-	}
+-
+-	private fun hideOverlay()
+-	{
+-		binding.overlay.animate()
+-			.alpha(0.0f)
+-			.setListener(object: AnimatorListenerAdapter()
+-			{
+-				override fun onAnimationEnd(animation: Animator)
+-				{
+-					binding.overlay.isGone = true
+-				}
+-			})
+-	}
+-
+-	override fun onWindowFocusChanged(hasFocus: Boolean)
+-	{
+-		super.onWindowFocusChanged(hasFocus)
+-		if(hasFocus)
+-			hideSystemUI()
+-	}
+-
+-	private fun hideSystemUI()
+-	{
+-		insetsController.hide(WindowInsetsCompat.Type.systemBars())
+ 	}
+ 
+ 	private var dialogContents: DialogContents? = null
+@@ -233,6 +230,14 @@
+ 	private fun stateChanged(state: StreamState)
+ 	{
+ 		binding.progressBar.visibility = if(state == StreamStateConnecting) View.VISIBLE else View.GONE
++		binding.statusText.text = when(state)
++		{
++			StreamStateConnecting -> getString(R.string.controller_only_connecting)
++			StreamStateConnected -> getString(R.string.controller_only_connected)
++			StreamStateIdle -> getString(R.string.controller_only_disconnected)
++			else -> binding.statusText.text
++		}
++		updateStatus()
+ 
+ 		when(state)
+ 		{
+@@ -323,85 +328,6 @@
+ 		}
+ 	}
+ 
+-	private fun adjustTextureViewAspect(textureView: TextureView)
+-	{
+-		val trans = TextureViewTransform(viewModel.session.connectInfo.videoProfile, textureView)
+-		val resolution = trans.resolutionFor(TransformMode.fromButton(binding.displayModeToggle.checkedButtonId))
+-		Matrix().also {
+-			textureView.getTransform(it)
+-			it.setScale(resolution.width / trans.viewWidth, resolution.height / trans.viewHeight)
+-			it.postTranslate((trans.viewWidth - resolution.width) * 0.5f, (trans.viewHeight - resolution.height) * 0.5f)
+-			textureView.setTransform(it)
+-		}
+-	}
+-
+-	private fun adjustSurfaceViewAspect()
+-	{
+-		val videoProfile = viewModel.session.connectInfo.videoProfile
+-		binding.aspectRatioLayout.aspectRatio = videoProfile.width.toFloat() / videoProfile.height.toFloat()
+-		binding.aspectRatioLayout.mode = TransformMode.fromButton(binding.displayModeToggle.checkedButtonId)
+-	}
+-
+-	private fun adjustStreamViewAspect() = adjustSurfaceViewAspect()
+-
+ 	override fun dispatchKeyEvent(event: KeyEvent) = viewModel.input.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+ 	override fun onGenericMotionEvent(event: MotionEvent) = viewModel.input.onGenericMotionEvent(event) || super.onGenericMotionEvent(event)
+ }
+-
+-enum class TransformMode
+-{
+-	FIT,
+-	STRETCH,
+-	ZOOM;
+-
+-	companion object
+-	{
+-		fun fromButton(displayModeButtonId: Int)
+-			= when (displayModeButtonId)
+-			{
+-				R.id.display_mode_stretch_button -> STRETCH
+-				R.id.display_mode_zoom_button -> ZOOM
+-				else -> FIT
+-			}
+-	}
+-}
+-
+-class TextureViewTransform(private val videoProfile: ConnectVideoProfile, private val textureView: TextureView)
+-{
+-	private val contentWidth : Float get() = videoProfile.width.toFloat()
+-	private val contentHeight : Float get() = videoProfile.height.toFloat()
+-	val viewWidth : Float get() = textureView.width.toFloat()
+-	val viewHeight : Float get() = textureView.height.toFloat()
+-	private val contentAspect : Float get() =  contentHeight / contentWidth
+-
+-	fun resolutionFor(mode: TransformMode): Resolution
+-		= when(mode)
+-		{
+-			TransformMode.STRETCH -> strechedResolution
+-			TransformMode.ZOOM -> zoomedResolution
+-			TransformMode.FIT -> normalResolution
+-		}
+-
+-	private val strechedResolution get() = Resolution(viewWidth, viewHeight)
+-
+-	private val zoomedResolution get() =
+-		if(viewHeight > viewWidth * contentAspect)
+-		{
+-			val zoomFactor = viewHeight / contentHeight
+-			Resolution(contentWidth * zoomFactor, viewHeight)
+-		}
+-		else
+-		{
+-			val zoomFactor = viewWidth / contentWidth
+-			Resolution(viewWidth, contentHeight * zoomFactor)
+-		}
+-
+-	private val normalResolution get() =
+-		if(viewHeight > viewWidth * contentAspect)
+-			Resolution(viewWidth, viewWidth * contentAspect)
+-		else
+-			Resolution(viewHeight / contentAspect, viewHeight)
+-}
+-
+-
+-data class Resolution(val width: Float, val height: Float)
+--- a/android/app/src/main/java/com/metallic/chiaki/stream/StreamViewModel.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/stream/StreamViewModel.kt
+@@ -3,7 +3,6 @@
+ package com.metallic.chiaki.stream
+ 
+ import android.app.Application
+-import android.content.Context
+ import androidx.lifecycle.*
+ import com.metallic.chiaki.common.LogManager
+ import com.metallic.chiaki.session.StreamSession
+@@ -16,31 +15,12 @@
+ 	val preferences = Preferences(application)
+ 	val logManager = LogManager(application)
+ 
+-	private var _session: StreamSession? = null
+ 	val input = StreamInput(application, preferences)
+ 	val session = StreamSession(connectInfo, logManager, preferences.logVerbose, input)
+-
+-	private var _onScreenControlsEnabled = MutableLiveData<Boolean>(preferences.onScreenControlsEnabled)
+-	val onScreenControlsEnabled: LiveData<Boolean> get() = _onScreenControlsEnabled
+-
+-	private var _touchpadOnlyEnabled = MutableLiveData<Boolean>(preferences.touchpadOnlyEnabled)
+-	val touchpadOnlyEnabled: LiveData<Boolean> get() = _touchpadOnlyEnabled
+ 
+ 	override fun onCleared()
+ 	{
+ 		super.onCleared()
+-		_session?.shutdown()
++		session.shutdown()
+ 	}
+-
+-	fun setOnScreenControlsEnabled(enabled: Boolean)
+-	{
+-		preferences.onScreenControlsEnabled = enabled
+-		_onScreenControlsEnabled.value = enabled
+-	}
+-
+-	fun setTouchpadOnlyEnabled(enabled: Boolean)
+-	{
+-		preferences.touchpadOnlyEnabled = enabled
+-		_touchpadOnlyEnabled.value = enabled
+-	}
+-}
+\ No newline at end of file
++}
+--- a/android/app/src/main/java/com/metallic/chiaki/touchcontrols/AnalogStickView.kt
++++ /dev/null
+@@ -1,122 +0,0 @@
+-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+-
+-package com.metallic.chiaki.touchcontrols
+-
+-import android.content.Context
+-import android.graphics.Canvas
+-import android.graphics.Color
+-import android.graphics.Paint
+-import android.graphics.Rect
+-import android.graphics.drawable.Drawable
+-import android.util.AttributeSet
+-import android.view.MotionEvent
+-import android.view.View
+-import com.metallic.chiaki.R
+-import kotlin.math.abs
+-
+-class AnalogStickView @JvmOverloads constructor(
+-	context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
+-) : View(context, attrs, defStyleAttr)
+-{
+-	val radius: Float
+-	private val handleRadius: Float
+-	private val drawableBase: Drawable?
+-	private val drawableHandle: Drawable?
+-
+-	var state = Vector(0f, 0f)
+-		private set(value)
+-		{
+-			field = value
+-			stateChangedCallback?.let { it(field) }
+-		}
+-
+-	var stateChangedCallback: ((Vector) -> Unit)? = null
+-
+-	private val touchTracker = TouchTracker().also {
+-		it.positionChangedCallback = this::updateState
+-	}
+-
+-	private var center: Vector? = null
+-
+-	/**
+-	 * Same as state, but scaled to the circle
+-	 */
+-	private var handlePosition: Vector = Vector(0f, 0f)
+-
+-	private val clipBoundsTmp = Rect()
+-
+-	init
+-	{
+-		context.theme.obtainStyledAttributes(attrs, R.styleable.AnalogStickView, 0, 0).apply {
+-			radius = getDimension(R.styleable.AnalogStickView_radius, 0f)
+-			handleRadius = getDimension(R.styleable.AnalogStickView_handleRadius, 0f)
+-			drawableBase = getDrawable(R.styleable.AnalogStickView_drawableBase)
+-			drawableHandle = getDrawable(R.styleable.AnalogStickView_drawableHandle)
+-			recycle()
+-		}
+-	}
+-
+-	override fun onDraw(canvas: Canvas)
+-	{
+-		super.onDraw(canvas)
+-
+-		val center = center
+-		if(center != null)
+-		{
+-			val circleRadius = radius + handleRadius
+-			drawableBase?.setBounds((center.x - circleRadius).toInt(), (center.y - circleRadius).toInt(), (center.x + circleRadius).toInt(), (center.y + circleRadius).toInt())
+-			drawableBase?.draw(canvas)
+-
+-			val handleX = center.x + handlePosition.x * radius
+-			val handleY = center.y + handlePosition.y * radius
+-			drawableHandle?.setBounds((handleX - handleRadius).toInt(), (handleY - handleRadius).toInt(), (handleX + handleRadius).toInt(),(handleY + handleRadius).toInt())
+-			drawableHandle?.draw(canvas)
+-		}
+-	}
+-
+-	private fun updateState(position: Vector?)
+-	{
+-		if(radius <= 0f)
+-			return
+-
+-		if(position == null)
+-		{
+-			center = null
+-			state = Vector(0f, 0f)
+-			handlePosition = Vector(0f, 0f)
+-			invalidate()
+-			return
+-		}
+-
+-		val center: Vector = this.center ?: position
+-		this.center = center
+-
+-		val dir = position - center
+-		val length = dir.length
+-		if(length > 0)
+-		{
+-			val strength = if(length > radius) 1.0f else length / radius
+-			val dirNormalized = dir / length
+-			handlePosition = dirNormalized * strength
+-			val dirBoxNormalized =
+-				if(abs(dirNormalized.x) > abs(dirNormalized.y))
+-					dirNormalized / abs(dirNormalized.x)
+-				else
+-					dirNormalized / abs(dirNormalized.y)
+-			state = dirBoxNormalized * strength
+-		}
+-		else
+-		{
+-			handlePosition = Vector(0f, 0f)
+-			state = Vector(0f, 0f)
+-		}
+-
+-		invalidate()
+-	}
+-
+-	override fun onTouchEvent(event: MotionEvent): Boolean
+-	{
+-		touchTracker.touchEvent(event)
+-		return true
+-	}
+-}
+\ No newline at end of file
+--- a/android/app/src/main/java/com/metallic/chiaki/touchcontrols/ButtonHaptics.kt
++++ /dev/null
+@@ -1,29 +0,0 @@
+-package com.metallic.chiaki.touchcontrols
+-
+-import android.content.Context
+-import android.os.Build
+-import android.os.VibrationEffect
+-import android.os.Vibrator
+-import androidx.appcompat.app.AppCompatActivity
+-import com.metallic.chiaki.common.Preferences
+-
+-class ButtonHaptics(val context: Context)
+-{
+-	private val enabled = Preferences(context).buttonHapticEnabled
+-
+-	fun trigger(harder: Boolean = false)
+-	{
+-		if(!enabled)
+-			return
+-		val vibrator = context.getSystemService(AppCompatActivity.VIBRATOR_SERVICE) as Vibrator
+-		if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+-			vibrator.vibrate(
+-				if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+-					VibrationEffect.createPredefined(if(harder) VibrationEffect.EFFECT_CLICK else VibrationEffect.EFFECT_TICK)
+-				else
+-					VibrationEffect.createOneShot(10, if(harder) 200 else 100)
+-			)
+-		else
+-			vibrator.vibrate(10)
+-	}
+-}
+\ No newline at end of file
+--- a/android/app/src/main/java/com/metallic/chiaki/touchcontrols/ButtonView.kt
++++ /dev/null
+@@ -1,92 +0,0 @@
+-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+-
+-package com.metallic.chiaki.touchcontrols
+-
+-import android.content.Context
+-import android.graphics.Canvas
+-import android.graphics.drawable.Drawable
+-import android.util.AttributeSet
+-import android.util.Log
+-import android.view.MotionEvent
+-import android.view.View
+-import android.view.ViewGroup
+-import androidx.core.view.children
+-import com.metallic.chiaki.R
+-
+-class ButtonView @JvmOverloads constructor(
+-	context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
+-) : View(context, attrs, defStyleAttr)
+-{
+-	private val haptics = ButtonHaptics(context)
+-
+-	var buttonPressed = false
+-		private set(value)
+-		{
+-			val diff = field != value
+-			field = value
+-			if(diff)
+-			{
+-				if(value)
+-					haptics.trigger()
+-				invalidate()
+-				buttonPressedCallback?.let { it(field) }
+-			}
+-		}
+-
+-	var buttonPressedCallback: ((Boolean) -> Unit)? = null
+-
+-	private val drawableIdle: Drawable?
+-	private val drawablePressed: Drawable?
+-
+-	init
+-	{
+-		context.theme.obtainStyledAttributes(attrs, R.styleable.ButtonView, 0, 0).apply {
+-			drawableIdle = getDrawable(R.styleable.ButtonView_drawableIdle)
+-			drawablePressed = getDrawable(R.styleable.ButtonView_drawablePressed)
+-			recycle()
+-		}
+-
+-		isClickable = true
+-	}
+-
+-	override fun onDraw(canvas: Canvas)
+-	{
+-		super.onDraw(canvas)
+-		val drawable = if(buttonPressed) drawablePressed else drawableIdle
+-		drawable?.setBounds(paddingLeft, paddingTop, width - paddingRight, height - paddingBottom)
+-		drawable?.draw(canvas)
+-	}
+-
+-	/**
+-	 * If this button overlaps with others in the same layout,
+-	 * let the one whose center is closest to the touch handle it.
+-	 */
+-	private fun bestFittingTouchView(x: Float, y: Float): View
+-	{
+-		val loc = locationOnScreen + Vector(x, y)
+-		return (parent as? ViewGroup)?.children?.filter {
+-			it is ButtonView
+-		}?.filter {
+-			val pos = it.locationOnScreen
+-			loc.x >= pos.x && loc.x < pos.x + it.width && loc.y >= pos.y && loc.y < pos.y + it.height
+-		}?.sortedBy {
+-			(loc - (it.locationOnScreen + Vector(it.width.toFloat(), it.height.toFloat()) * 0.5f)).lengthSq
+-		}?.firstOrNull() ?: this
+-	}
+-
+-	override fun onTouchEvent(event: MotionEvent): Boolean
+-	{
+-		when(event.actionMasked)
+-		{
+-			MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+-				if(bestFittingTouchView(event.getX(event.actionIndex), event.getY(event.actionIndex)) != this)
+-					return false
+-				buttonPressed = true
+-			}
+-			MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+-				buttonPressed = false
+-			}
+-		}
+-		return true
+-	}
+-}
+\ No newline at end of file
+--- a/android/app/src/main/java/com/metallic/chiaki/touchcontrols/ControlsBackgroundView.kt
++++ /dev/null
+@@ -1,15 +0,0 @@
+-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+-
+-package com.metallic.chiaki.touchcontrols
+-
+-import android.content.Context
+-import android.util.AttributeSet
+-import android.view.MotionEvent
+-import android.view.View
+-
+-class ControlsBackgroundView @JvmOverloads constructor(
+-	context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
+-) : View(context, attrs, defStyleAttr)
+-{
+-	override fun onTouchEvent(event: MotionEvent) = true
+-}
+\ No newline at end of file
+--- a/android/app/src/main/java/com/metallic/chiaki/touchcontrols/DPadView.kt
++++ /dev/null
+@@ -1,132 +0,0 @@
+-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+-
+-package com.metallic.chiaki.touchcontrols
+-
+-import android.content.Context
+-import android.graphics.Canvas
+-import android.util.AttributeSet
+-import android.view.MotionEvent
+-import android.view.View
+-import androidx.vectordrawable.graphics.drawable.VectorDrawableCompat
+-import com.metallic.chiaki.R
+-import kotlin.math.PI
+-import kotlin.math.atan2
+-
+-class DPadView @JvmOverloads constructor(
+-	context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
+-) : View(context, attrs, defStyleAttr)
+-{
+-	private val haptics = ButtonHaptics(context)
+-
+-	enum class Direction {
+-		LEFT,
+-		RIGHT,
+-		UP,
+-		DOWN,
+-		LEFT_UP,
+-		RIGHT_UP,
+-		LEFT_DOWN,
+-		RIGHT_DOWN;
+-
+-		val isDiagonal get() = when(this) {
+-			LEFT_UP, RIGHT_UP, LEFT_DOWN, RIGHT_DOWN -> true
+-			else -> false
+-		}
+-	}
+-
+-	var state: Direction? = null
+-		private set
+-
+-	var stateChangeCallback: ((Direction?) -> Unit)? = null
+-
+-	/**
+-	 * Radius (as a fraction of the entire DPad Radius)
+-	 * to be used as a deadzone in the center on move events
+-	 */
+-	private val deadzoneRadius = 0.3f
+-
+-	private val dpadIdleDrawable = VectorDrawableCompat.create(resources, R.drawable.control_dpad_idle, null)
+-	private val dpadLeftDrawable = VectorDrawableCompat.create(resources, R.drawable.control_dpad_left, null)
+-	private val dpadLeftUpDrawable = VectorDrawableCompat.create(resources, R.drawable.control_dpad_left_up, null)
+-
+-	private val touchTracker = TouchTracker().also {
+-		it.positionChangedCallback = this::updateState
+-	}
+-
+-	override fun onDraw(canvas: Canvas)
+-	{
+-		super.onDraw(canvas)
+-
+-		val state = state
+-		val drawable: VectorDrawableCompat?
+-		if(state != null)
+-		{
+-			drawable = if(state.isDiagonal) dpadLeftUpDrawable else dpadLeftDrawable
+-			when(state)
+-			{
+-				Direction.UP, Direction.RIGHT_UP -> canvas.rotate(90f, width.toFloat() * 0.5f, height.toFloat() * 0.5f)
+-				Direction.DOWN, Direction.LEFT_DOWN -> canvas.rotate(90f*3f, width.toFloat() * 0.5f, height.toFloat() * 0.5f)
+-				Direction.LEFT, Direction.LEFT_UP -> {}
+-				Direction.RIGHT, Direction.RIGHT_DOWN -> canvas.rotate(90f*2f, width.toFloat() * 0.5f, height.toFloat() * 0.5f)
+-			}
+-		}
+-		else
+-			drawable = dpadIdleDrawable
+-
+-		drawable?.setBounds(paddingLeft, paddingTop, width - paddingRight, height - paddingBottom)
+-		//drawable?.alpha = 127
+-		drawable?.draw(canvas)
+-	}
+-
+-	private fun directionForPosition(position: Vector): Direction
+-	{
+-		val dir = (position / Vector(width.toFloat(), height.toFloat()) - 0.5f) * 2.0f
+-		val angleSection = PI.toFloat() * 2.0f / 8.0f
+-		val angle = atan2(dir.x, dir.y) + PI + angleSection * 0.5f
+-		return when
+-		{
+-			angle < 1.0f * angleSection -> Direction.UP
+-			angle < 2.0f * angleSection -> Direction.LEFT_UP
+-			angle < 3.0f * angleSection -> Direction.LEFT
+-			angle < 4.0f * angleSection -> Direction.LEFT_DOWN
+-			angle < 5.0f * angleSection -> Direction.DOWN
+-			angle < 6.0f * angleSection -> Direction.RIGHT_DOWN
+-			angle < 7.0f * angleSection -> Direction.RIGHT
+-			angle < 8.0f * angleSection -> Direction.RIGHT_UP
+-			else -> Direction.UP
+-		}
+-	}
+-
+-	private fun updateState(position: Vector?)
+-	{
+-		val newState =
+-			if(position == null)
+-				null
+-			else
+-			{
+-				val xFrac = 2.0f * (position.x / width.toFloat() - 0.5f)
+-				val yFrac = 2.0f * (position.y / height.toFloat() - 0.5f)
+-				val radiusSq = xFrac * xFrac + yFrac * yFrac
+-				if(radiusSq < deadzoneRadius * deadzoneRadius && state != null)
+-					state
+-				else
+-					directionForPosition(position)
+-			}
+-
+-		if(state != newState)
+-		{
+-			if(newState != null)
+-				haptics.trigger()
+-			state = newState
+-			invalidate()
+-			stateChangeCallback?.let { it(state) }
+-		}
+-	}
+-
+-	override fun onTouchEvent(event: MotionEvent): Boolean
+-	{
+-		touchTracker.touchEvent(event)
+-		return true
+-	}
+-
+-}
+\ No newline at end of file
+--- a/android/app/src/main/java/com/metallic/chiaki/touchcontrols/TouchControlsFragment.kt
++++ /dev/null
+@@ -1,127 +0,0 @@
+-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+-
+-package com.metallic.chiaki.touchcontrols
+-
+-import android.os.Bundle
+-import android.view.LayoutInflater
+-import android.view.View
+-import android.view.ViewGroup
+-import androidx.fragment.app.Fragment
+-import androidx.lifecycle.LiveData
+-import androidx.lifecycle.Observer
+-import com.metallic.chiaki.databinding.FragmentControlsBinding
+-import com.metallic.chiaki.lib.ControllerState
+-import kotlinx.coroutines.flow.Flow
+-import kotlinx.coroutines.flow.MutableStateFlow
+-import kotlinx.coroutines.flow.combine
+-import kotlinx.coroutines.flow.flatMapLatest
+-
+-abstract class TouchControlsFragment : Fragment()
+-{
+-	protected var ownControllerState = ControllerState()
+-		set(value)
+-		{
+-			val diff = field != value
+-			field = value
+-			if(diff)
+-				_ownControllerStateFlow.value = ownControllerState
+-		}
+-
+-	protected val _ownControllerStateFlow = MutableStateFlow(ControllerState())
+-
+-	// Proxy to delay attaching to the touchpadView until it's available.
+-	// Starts emitting ownControllerState, then switches to combined flow when touchpad is ready.
+-	protected val _controllerStateSource = MutableStateFlow<Flow<ControllerState>>(_ownControllerStateFlow)
+-
+-	@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+-	val controllerState: Flow<ControllerState> get() =
+-		_controllerStateSource.flatMapLatest { it }
+-
+-	var onScreenControlsEnabled: LiveData<Boolean>? = null
+-}
+-
+-class DefaultTouchControlsFragment : TouchControlsFragment()
+-{
+-	private var _binding: FragmentControlsBinding? = null
+-	private val binding get() = _binding!!
+-
+-	override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View =
+-		FragmentControlsBinding.inflate(inflater, container, false).let {
+-			_binding = it
+-			_controllerStateSource.value =
+-				combine(_ownControllerStateFlow, binding.touchpadView.controllerState) { a, b -> a or b }
+-			it.root
+-		}
+-
+-	override fun onViewCreated(view: View, savedInstanceState: Bundle?)
+-	{
+-		super.onViewCreated(view, savedInstanceState)
+-		binding.dpadView.stateChangeCallback = this::dpadStateChanged
+-		binding.crossButtonView.buttonPressedCallback = buttonStateChanged(ControllerState.BUTTON_CROSS)
+-		binding.moonButtonView.buttonPressedCallback = buttonStateChanged(ControllerState.BUTTON_MOON)
+-		binding.pyramidButtonView.buttonPressedCallback = buttonStateChanged(ControllerState.BUTTON_PYRAMID)
+-		binding.boxButtonView.buttonPressedCallback = buttonStateChanged(ControllerState.BUTTON_BOX)
+-		binding.l1ButtonView.buttonPressedCallback = buttonStateChanged(ControllerState.BUTTON_L1)
+-		binding.r1ButtonView.buttonPressedCallback = buttonStateChanged(ControllerState.BUTTON_R1)
+-		binding.l3ButtonView.buttonPressedCallback = buttonStateChanged(ControllerState.BUTTON_L3)
+-		binding.r3ButtonView.buttonPressedCallback = buttonStateChanged(ControllerState.BUTTON_R3)
+-		binding.optionsButtonView.buttonPressedCallback = buttonStateChanged(ControllerState.BUTTON_OPTIONS)
+-		binding.shareButtonView.buttonPressedCallback = buttonStateChanged(ControllerState.BUTTON_SHARE)
+-		binding.psButtonView.buttonPressedCallback = buttonStateChanged(ControllerState.BUTTON_PS)
+-
+-		binding.l2ButtonView.buttonPressedCallback = { ownControllerState = ownControllerState.copy().apply { l2State = if(it) 255U else 0U } }
+-		binding.r2ButtonView.buttonPressedCallback = { ownControllerState = ownControllerState.copy().apply { r2State = if(it) 255U else 0U } }
+-
+-		val quantizeStick = { f: Float ->
+-			(Short.MAX_VALUE * f).toInt().toShort()
+-		}
+-
+-		binding.leftAnalogStickView.stateChangedCallback = { ownControllerState = ownControllerState.copy().apply {
+-			leftX = quantizeStick(it.x)
+-			leftY = quantizeStick(it.y)
+-		}}
+-
+-		binding.rightAnalogStickView.stateChangedCallback = { ownControllerState = ownControllerState.copy().apply {
+-			rightX = quantizeStick(it.x)
+-			rightY = quantizeStick(it.y)
+-		}}
+-
+-		onScreenControlsEnabled?.observe(viewLifecycleOwner, Observer {
+-			view.visibility = if(it) View.VISIBLE else View.GONE
+-		})
+-	}
+-
+-	private fun dpadStateChanged(direction: DPadView.Direction?)
+-	{
+-		ownControllerState = ownControllerState.copy().apply {
+-			buttons = ((buttons
+-						and ControllerState.BUTTON_DPAD_LEFT.inv()
+-						and ControllerState.BUTTON_DPAD_RIGHT.inv()
+-						and ControllerState.BUTTON_DPAD_UP.inv()
+-						and ControllerState.BUTTON_DPAD_DOWN.inv())
+-					or when(direction)
+-					{
+-						DPadView.Direction.UP -> ControllerState.BUTTON_DPAD_UP
+-						DPadView.Direction.DOWN -> ControllerState.BUTTON_DPAD_DOWN
+-						DPadView.Direction.LEFT -> ControllerState.BUTTON_DPAD_LEFT
+-						DPadView.Direction.RIGHT -> ControllerState.BUTTON_DPAD_RIGHT
+-						DPadView.Direction.LEFT_UP -> ControllerState.BUTTON_DPAD_LEFT or ControllerState.BUTTON_DPAD_UP
+-						DPadView.Direction.LEFT_DOWN -> ControllerState.BUTTON_DPAD_LEFT or ControllerState.BUTTON_DPAD_DOWN
+-						DPadView.Direction.RIGHT_UP -> ControllerState.BUTTON_DPAD_RIGHT or ControllerState.BUTTON_DPAD_UP
+-						DPadView.Direction.RIGHT_DOWN -> ControllerState.BUTTON_DPAD_RIGHT or ControllerState.BUTTON_DPAD_DOWN
+-						null -> 0U
+-					})
+-		}
+-	}
+-
+-	private fun buttonStateChanged(buttonMask: UInt) = { pressed: Boolean ->
+-		ownControllerState = ownControllerState.copy().apply {
+-			buttons =
+-				if(pressed)
+-					buttons or buttonMask
+-				else
+-					buttons and buttonMask.inv()
+-
+-		}
+-	}
+-}
+--- a/android/app/src/main/java/com/metallic/chiaki/touchcontrols/TouchTracker.kt
++++ /dev/null
+@@ -1,54 +0,0 @@
+-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+-
+-package com.metallic.chiaki.touchcontrols
+-
+-import android.view.MotionEvent
+-
+-class TouchTracker
+-{
+-	var currentPosition: Vector? = null
+-		private set(value)
+-		{
+-			field = value
+-			positionChangedCallback?.let { it(field) }
+-		}
+-
+-	var positionChangedCallback: ((Vector?) -> Unit)? = null
+-
+-	private var pointerId: Int? = null
+-
+-	fun touchEvent(event: MotionEvent)
+-	{
+-		when(event.actionMasked)
+-		{
+-			MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
+-			{
+-				if(pointerId == null)
+-				{
+-					pointerId = event.getPointerId(event.actionIndex)
+-					currentPosition = Vector(event.getX(event.actionIndex), event.getY(event.actionIndex))
+-				}
+-			}
+-
+-			MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
+-			{
+-				if(event.getPointerId(event.actionIndex) == pointerId)
+-				{
+-					pointerId = null
+-					currentPosition = null
+-				}
+-			}
+-
+-			MotionEvent.ACTION_MOVE ->
+-			{
+-				val pointerId = pointerId
+-				if(pointerId != null)
+-				{
+-					val pointerIndex = event.findPointerIndex(pointerId)
+-					if(pointerIndex >= 0)
+-						currentPosition = Vector(event.getX(pointerIndex), event.getY(pointerIndex))
+-				}
+-			}
+-		}
+-	}
+-}
+\ No newline at end of file
+--- a/android/app/src/main/java/com/metallic/chiaki/touchcontrols/TouchpadOnlyFragment.kt
++++ /dev/null
+@@ -1,46 +0,0 @@
+-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+-
+-package com.metallic.chiaki.touchcontrols
+-
+-import android.os.Bundle
+-import android.view.LayoutInflater
+-import android.view.View
+-import android.view.ViewGroup
+-import androidx.lifecycle.LiveData
+-import androidx.lifecycle.Observer
+-import com.metallic.chiaki.databinding.FragmentTouchpadOnlyBinding
+-import kotlinx.coroutines.flow.combine
+-
+-class TouchpadOnlyFragment : TouchControlsFragment()
+-{
+-	var touchpadOnlyEnabled: LiveData<Boolean>? = null
+-
+-	private var _binding: FragmentTouchpadOnlyBinding? = null
+-	private val binding get() = _binding!!
+-
+-	override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View =
+-		FragmentTouchpadOnlyBinding.inflate(inflater, container, false).let {
+-			_binding = it
+-			_controllerStateSource.value =
+-				combine(_ownControllerStateFlow, binding.touchpadView.controllerState) { a, b -> a or b }
+-			it.root
+-		}
+-
+-	override fun onViewCreated(view: View, savedInstanceState: Bundle?)
+-	{
+-		super.onViewCreated(view, savedInstanceState)
+-		touchpadOnlyEnabled?.observe(viewLifecycleOwner, Observer {
+-			view.visibility = if(it) View.VISIBLE else View.GONE
+-		})
+-	}
+-
+-	private fun buttonStateChanged(buttonMask: UInt) = { pressed: Boolean ->
+-		ownControllerState = ownControllerState.copy().apply {
+-			buttons =
+-				if(pressed)
+-					buttons or buttonMask
+-				else
+-					buttons and buttonMask.inv()
+-		}
+-	}
+-}
+--- a/android/app/src/main/java/com/metallic/chiaki/touchcontrols/TouchpadView.kt
++++ /dev/null
+@@ -1,167 +0,0 @@
+-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+-
+-package com.metallic.chiaki.touchcontrols
+-
+-import android.content.Context
+-import android.graphics.Canvas
+-import android.graphics.drawable.Drawable
+-import android.util.AttributeSet
+-import android.view.MotionEvent
+-import android.view.View
+-import com.metallic.chiaki.R
+-import com.metallic.chiaki.lib.ControllerState
+-import kotlinx.coroutines.flow.MutableStateFlow
+-import kotlinx.coroutines.flow.StateFlow
+-import kotlinx.coroutines.flow.asStateFlow
+-import kotlin.math.max
+-
+-class TouchpadView @JvmOverloads constructor(
+-	context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
+-) : View(context, attrs, defStyleAttr)
+-{
+-	companion object
+-	{
+-		private const val BUTTON_PRESS_MAX_MOVE_DIST_DP = 32.0f
+-		private const val SHORT_BUTTON_PRESS_DURATION_MS = 200L
+-		private const val BUTTON_HOLD_DELAY_MS = 500L
+-	}
+-
+-	private val haptics = ButtonHaptics(context)
+-
+-	private val drawableIdle: Drawable?
+-	private val drawablePressed: Drawable?
+-
+-	private val state: ControllerState = ControllerState()
+-
+-	inner class Touch(
+-		val stateId: UByte,
+-		private val startX: Float,
+-		private val startY: Float)
+-	{
+-		var lifted = false // will be true but touch still in list when only relevant for short touch
+-		private var maxDist: Float = 0.0f
+-		val moveInsignificant: Boolean get() = maxDist < BUTTON_PRESS_MAX_MOVE_DIST_DP
+-
+-		fun onMove(x: Float, y: Float)
+-		{
+-			val d = (Vector(x, y) - Vector(startX, startY)).length / resources.displayMetrics.density
+-			maxDist = max(d, maxDist)
+-		}
+-
+-		val startButtonHoldRunnable = Runnable {
+-			if(!moveInsignificant || buttonHeld)
+-				return@Runnable
+-			haptics.trigger(true)
+-			state.buttons = state.buttons or ControllerState.BUTTON_TOUCHPAD
+-			buttonHeld = true
+-			triggerStateChanged()
+-		}
+-	}
+-	private val pointerTouches = mutableMapOf<Int, Touch>()
+-
+-	private val _controllerState = MutableStateFlow(state.copy())
+-	val controllerState: StateFlow<ControllerState> get() = _controllerState.asStateFlow()
+-
+-	private var shortPressingTouches = listOf<Touch>()
+-	private val shortButtonPressLiftRunnable = Runnable {
+-		state.buttons = state.buttons and ControllerState.BUTTON_TOUCHPAD.inv()
+-		shortPressingTouches.forEach {
+-			state.stopTouch(it.stateId)
+-		}
+-		shortPressingTouches = listOf()
+-		triggerStateChanged()
+-	}
+-
+-	private var buttonHeld = false
+-
+-	init
+-	{
+-		context.theme.obtainStyledAttributes(attrs, R.styleable.TouchpadView, 0, 0).apply {
+-			drawableIdle = getDrawable(R.styleable.TouchpadView_drawableIdle)
+-			drawablePressed = getDrawable(R.styleable.TouchpadView_drawablePressed)
+-			recycle()
+-		}
+-		isClickable = true
+-	}
+-
+-	override fun onDraw(canvas: Canvas)
+-	{
+-		super.onDraw(canvas)
+-		if(pointerTouches.values.find { !it.lifted } == null)
+-			return
+-		val drawable = if(state.buttons and ControllerState.BUTTON_TOUCHPAD != 0U) drawablePressed else drawableIdle
+-		drawable?.setBounds(paddingLeft, paddingTop, width - paddingRight, height - paddingBottom)
+-		drawable?.draw(canvas)
+-	}
+-
+-	private fun touchX(event: MotionEvent, index: Int): UShort =
+-		maxOf(0U.toUShort(), minOf((ControllerState.TOUCHPAD_WIDTH - 1u).toUShort(),
+-			(ControllerState.TOUCHPAD_WIDTH.toFloat() * event.getX(index) / width.toFloat()).toUInt().toUShort()))
+-
+-	private fun touchY(event: MotionEvent, index: Int): UShort =
+-		maxOf(0U.toUShort(), minOf((ControllerState.TOUCHPAD_HEIGHT - 1u).toUShort(),
+-			(ControllerState.TOUCHPAD_HEIGHT.toFloat() * event.getY(index) / height.toFloat()).toUInt().toUShort()))
+-
+-	override fun onTouchEvent(event: MotionEvent): Boolean
+-	{
+-		when(event.actionMasked)
+-		{
+-			MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+-				state.startTouch(touchX(event, event.actionIndex), touchY(event, event.actionIndex))?.let {
+-					haptics.trigger()
+-					val touch = Touch(it, event.getX(event.actionIndex), event.getY(event.actionIndex))
+-					pointerTouches[event.getPointerId(event.actionIndex)] = touch
+-					if(!buttonHeld)
+-						postDelayed(touch.startButtonHoldRunnable, BUTTON_HOLD_DELAY_MS)
+-					triggerStateChanged()
+-				}
+-			}
+-			MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+-				pointerTouches.remove(event.getPointerId(event.actionIndex))?.let {
+-					removeCallbacks(it.startButtonHoldRunnable)
+-					when
+-					{
+-						buttonHeld ->
+-						{
+-							buttonHeld = false
+-							state.buttons = state.buttons and ControllerState.BUTTON_TOUCHPAD.inv()
+-							state.stopTouch(it.stateId)
+-						}
+-						it.moveInsignificant -> triggerShortButtonPress(it)
+-						else -> state.stopTouch(it.stateId)
+-					}
+-					triggerStateChanged()
+-				}
+-			}
+-			MotionEvent.ACTION_MOVE -> {
+-				val changed = pointerTouches.entries.fold(false) { acc, it ->
+-					val index = event.findPointerIndex(it.key)
+-					if(index < 0)
+-						acc
+-					else
+-					{
+-						it.value.onMove(event.getX(event.actionIndex), event.getY(event.actionIndex))
+-						acc || state.setTouchPos(it.value.stateId, touchX(event, index), touchY(event, index))
+-					}
+-				}
+-				if(changed)
+-					triggerStateChanged()
+-			}
+-		}
+-		return true
+-	}
+-
+-	private fun triggerShortButtonPress(touch: Touch)
+-	{
+-		shortPressingTouches = shortPressingTouches + listOf(touch)
+-		removeCallbacks(shortButtonPressLiftRunnable)
+-		state.buttons = state.buttons or ControllerState.BUTTON_TOUCHPAD
+-		postDelayed(shortButtonPressLiftRunnable, SHORT_BUTTON_PRESS_DURATION_MS)
+-	}
+-
+-	private fun triggerStateChanged()
+-	{
+-		invalidate()
+-		_controllerState.value = state.copy()
+-	}
+-}
+--- a/android/app/src/main/java/com/metallic/chiaki/touchcontrols/Vector.kt
++++ /dev/null
+@@ -1,28 +0,0 @@
+-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+-
+-package com.metallic.chiaki.touchcontrols
+-
+-import android.view.View
+-import kotlin.math.sqrt
+-
+-data class Vector(val x: Float, val y: Float)
+-{
+-	operator fun plus(o: Vector) = Vector(x + o.x, y + o.y)
+-	operator fun minus(o: Vector) = Vector(x - o.x, y - o.y)
+-	operator fun plus(s: Float) = Vector(x + s, y + s)
+-	operator fun minus(s: Float) = Vector(x - s, y - s)
+-	operator fun times(s: Float) = Vector(x * s, y * s)
+-	operator fun div(s: Float) = this * (1f / s)
+-	operator fun times(o: Vector) = Vector(x * o.x, y * o.y)
+-	operator fun div(o: Vector) = this * Vector(1.0f / o.x, 1.0f / o.y)
+-
+-	val lengthSq get() = x*x + y*y
+-	val length get() = sqrt(lengthSq)
+-	val normalized get() = this / length
+-}
+-
+-val View.locationOnScreen: Vector get() {
+-	val v = intArrayOf(0, 0)
+-	this.getLocationOnScreen(v)
+-	return Vector(v[0].toFloat(), v[1].toFloat())
+-}
+\ No newline at end of file
+--- a/android/app/src/main/res/layout/activity_stream.xml
++++ b/android/app/src/main/res/layout/activity_stream.xml
+@@ -1,120 +1,88 @@
+ <?xml version="1.0" encoding="utf-8"?>
++<!-- Controller-only adaptor screen: black status only.
++     No SurfaceView/video, no on-screen game buttons, no touch
++     controls. The root layout takes pointer capture so the DS4
++     touchpad reaches the PS5 instead of moving a phone cursor. -->
+ <FrameLayout
+     xmlns:android="http://schemas.android.com/apk/res/android"
+     xmlns:tools="http://schemas.android.com/tools"
+-    xmlns:app="http://schemas.android.com/apk/res-auto"
+     android:id="@+id/mainStreamLayout"
+     android:layout_width="match_parent"
+     android:layout_height="match_parent"
++    android:background="#000000"
++    android:focusable="true"
++    android:focusableInTouchMode="true"
+     tools:context=".stream.StreamActivity"
+     android:keepScreenOn="true">
+ 
+-    <com.metallic.chiaki.stream.AspectRatioFrameLayout
+-        android:id="@+id/aspectRatioLayout"
++    <LinearLayout
+         android:layout_width="match_parent"
+         android:layout_height="match_parent"
+-        android:layout_gravity="center">
+-        <SurfaceView
+-            android:id="@+id/surfaceView"
+-            android:layout_width="wrap_content"
+-            android:layout_height="wrap_content"/>
+-    </com.metallic.chiaki.stream.AspectRatioFrameLayout>
++        android:gravity="center"
++        android:orientation="vertical"
++        android:padding="24dp">
+ 
+-    <ProgressBar
+-        android:id="@+id/progressBar"
+-        android:layout_width="wrap_content"
+-        android:layout_height="wrap_content"
+-        android:layout_gravity="center"/>
+-
+-    <fragment
+-        android:id="@+id/controlsFragment"
+-        android:name="com.metallic.chiaki.touchcontrols.DefaultTouchControlsFragment"
+-        android:layout_width="match_parent"
+-        android:layout_height="match_parent"/>
+-
+-    <fragment
+-        android:id="@+id/touchpadOnlyFragment"
+-        android:name="com.metallic.chiaki.touchcontrols.TouchpadOnlyFragment"
+-        android:layout_width="match_parent"
+-        android:layout_height="match_parent"/>
+-
+-    <androidx.constraintlayout.widget.ConstraintLayout
+-        android:id="@+id/overlay"
+-        android:layout_width="match_parent"
+-        android:layout_height="match_parent"
+-        android:fitsSystemWindows="true">
+-
+-        <androidx.constraintlayout.widget.ConstraintLayout
++        <TextView
++            android:id="@+id/titleText"
+             android:layout_width="match_parent"
+             android:layout_height="wrap_content"
+-            app:layout_constraintBottom_toBottomOf="parent"
+-            android:background="@color/stream_overlay_background"
+-            android:padding="8dp"
+-            android:clickable="true"
+-            android:focusable="false">
++            android:gravity="center"
++            android:text="@string/controller_only_title"
++            android:textColor="#FFFFFF"
++            android:textSize="22sp" />
+ 
+-            <com.google.android.material.switchmaterial.SwitchMaterial
+-                android:id="@+id/onScreenControlsSwitch"
+-                android:layout_width="wrap_content"
+-                android:layout_height="wrap_content"
+-                app:layout_constraintStart_toStartOf="parent"
+-                app:layout_constraintBottom_toBottomOf="parent"
+-                android:text="@string/stream_on_screen_controls"
+-                app:switchPadding="8dp"
+-                android:layout_marginLeft="8dp"
+-                android:textColor="@color/stream_text"/>
++        <TextView
++            android:id="@+id/statusText"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="16dp"
++            android:gravity="center"
++            android:text="@string/controller_only_connecting"
++            android:textColor="#B0B0B0"
++            android:textSize="16sp" />
+ 
+-            <com.google.android.material.switchmaterial.SwitchMaterial
+-                android:id="@+id/touchpadOnlySwitch"
+-                android:layout_width="wrap_content"
+-                android:layout_height="wrap_content"
+-                android:layout_marginStart="200dp"
+-                android:text="@string/stream_touchpad_only"
+-                android:textColor="@color/stream_text"
+-                app:layout_constraintBottom_toBottomOf="parent"
+-                app:layout_constraintStart_toStartOf="parent"
+-                app:switchPadding="8dp" />
++        <TextView
++            android:id="@+id/controllerText"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="12dp"
++            android:gravity="center"
++            android:text="@string/controller_only_no_controller"
++            android:textColor="#B0B0B0"
++            android:textSize="16sp" />
+ 
+-            <com.google.android.material.button.MaterialButtonToggleGroup
+-                android:id="@+id/displayModeToggle"
+-                android:layout_width="wrap_content"
+-                android:layout_height="wrap_content"
+-                android:layout_marginEnd="8dp"
+-                app:layout_constraintBottom_toBottomOf="parent"
+-                app:layout_constraintEnd_toEndOf="parent"
+-                app:singleSelection="true"
+-                app:selectionRequired="true"
+-                app:checkedButton="@id/display_mode_normal_button">
++        <TextView
++            android:id="@+id/touchpadText"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="12dp"
++            android:gravity="center"
++            android:text="@string/controller_only_touchpad_none"
++            android:textColor="#B0B0B0"
++            android:textSize="16sp" />
+ 
+-                <com.google.android.material.button.MaterialButton
+-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+-                    android:id="@+id/display_mode_normal_button"
+-                    android:layout_width="60dp"
+-                    android:layout_height="wrap_content"
+-                    app:icon="@drawable/ic_display_normal"
+-                    app:iconTint="@color/stream_material_button_icon_tint"
+-                    app:strokeColor="@color/stream_text"/>
+-                <com.google.android.material.button.MaterialButton
+-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+-                    android:id="@+id/display_mode_zoom_button"
+-                    android:layout_width="60dp"
+-                    android:layout_height="wrap_content"
+-                    app:icon="@drawable/ic_display_zoom"
+-                    app:iconTint="@color/stream_material_button_icon_tint"
+-                    app:strokeColor="@color/stream_text"/>
+-                <com.google.android.material.button.MaterialButton
+-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+-                    android:id="@+id/display_mode_stretch_button"
+-                    android:layout_width="60dp"
+-                    android:layout_height="wrap_content"
+-                    app:icon="@drawable/ic_display_stretch"
+-                    app:iconTint="@color/stream_material_button_icon_tint"
+-                    app:strokeColor="@color/stream_text"/>
++        <TextView
++            android:id="@+id/versionText"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="12dp"
++            android:gravity="center"
++            android:textColor="#707070"
++            android:textSize="13sp" />
+ 
+-        </com.google.android.material.button.MaterialButtonToggleGroup>
++        <ProgressBar
++            android:id="@+id/progressBar"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_gravity="center_horizontal"
++            android:layout_marginTop="20dp" />
+ 
+-    </androidx.constraintlayout.widget.ConstraintLayout>
+-
+-</androidx.constraintlayout.widget.ConstraintLayout>
+-
+-</FrameLayout>
+\ No newline at end of file
++        <Button
++            android:id="@+id/disconnectButton"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_gravity="center_horizontal"
++            android:layout_marginTop="24dp"
++            android:text="@string/controller_only_disconnect" />
++    </LinearLayout>
++</FrameLayout>
+--- a/android/app/src/main/res/layout/fragment_controls.xml
++++ /dev/null
+@@ -1,246 +0,0 @@
+-<?xml version="1.0" encoding="utf-8"?>
+-<androidx.constraintlayout.widget.ConstraintLayout
+-    xmlns:android="http://schemas.android.com/apk/res/android"
+-    xmlns:tools="http://schemas.android.com/tools"
+-    android:layout_width="match_parent"
+-    android:layout_height="match_parent"
+-    xmlns:app="http://schemas.android.com/apk/res-auto"
+-    android:clipChildren="false"
+-    tools:ignore="RtlHardcoded,RtlSymmetry">
+-
+-    <com.metallic.chiaki.touchcontrols.ControlsBackgroundView
+-        android:layout_width="match_parent"
+-        android:layout_height="match_parent" />
+-
+-    <androidx.constraintlayout.widget.Guideline
+-        android:id="@+id/centerGuideline"
+-        android:layout_width="wrap_content"
+-        android:layout_height="wrap_content"
+-        app:layout_constraintGuide_percent="0.5"
+-        android:orientation="vertical" />
+-
+-    <com.metallic.chiaki.touchcontrols.AnalogStickView
+-        android:id="@+id/leftAnalogStickView"
+-        android:layout_width="0dp"
+-        android:layout_height="0dp"
+-        app:layout_constraintLeft_toLeftOf="parent"
+-        app:layout_constraintRight_toLeftOf="@id/centerGuideline"
+-        app:layout_constraintBottom_toBottomOf="parent"
+-        app:layout_constraintTop_toBottomOf="@id/dpadView"
+-        app:radius="@dimen/control_analog_stick_radius"
+-        app:handleRadius="@dimen/control_analog_stick_handle_radius"
+-        app:drawableBase="@drawable/control_analog_stick_base"
+-        app:drawableHandle="@drawable/control_analog_stick_handle"
+-        />
+-
+-    <com.metallic.chiaki.touchcontrols.AnalogStickView
+-        android:id="@+id/rightAnalogStickView"
+-        android:layout_width="0dp"
+-        android:layout_height="0dp"
+-        app:layout_constraintLeft_toRightOf="@id/centerGuideline"
+-        app:layout_constraintRight_toRightOf="parent"
+-        app:layout_constraintBottom_toBottomOf="parent"
+-        app:layout_constraintTop_toBottomOf="@id/faceButtonsLayout"
+-        app:radius="@dimen/control_analog_stick_radius"
+-        app:handleRadius="@dimen/control_analog_stick_handle_radius"
+-        app:drawableBase="@drawable/control_analog_stick_base"
+-        app:drawableHandle="@drawable/control_analog_stick_handle"
+-        />
+-
+-    <com.metallic.chiaki.touchcontrols.TouchpadView
+-        android:id="@+id/touchpadView"
+-        android:layout_width="0dp"
+-        android:layout_height="0dp"
+-        app:drawableIdle="@drawable/control_touchpad"
+-        app:drawablePressed="@drawable/control_touchpad_pressed"
+-        android:layout_marginTop="32dp"
+-        app:layout_constraintTop_toTopOf="parent"
+-        app:layout_constraintWidth_max="300dp"
+-        app:layout_constraintDimensionRatio="1920:942"
+-        app:layout_constraintRight_toRightOf="parent"
+-        app:layout_constraintLeft_toLeftOf="parent"/>
+-
+-    <com.metallic.chiaki.touchcontrols.DPadView
+-        android:id="@+id/dpadView"
+-        android:layout_width="160dp"
+-        android:layout_height="160dp"
+-        android:padding="16dp"
+-        android:layout_marginLeft="16dp"
+-        android:layout_marginBottom="16dp"
+-        app:layout_constraintLeft_toLeftOf="parent"
+-        app:layout_constraintTop_toTopOf="parent"
+-        app:layout_constraintBottom_toBottomOf="parent" />
+-
+-    <androidx.constraintlayout.widget.ConstraintLayout
+-        android:id="@+id/faceButtonsLayout"
+-        android:layout_width="@dimen/control_face_button_size_full"
+-        android:layout_height="@dimen/control_face_button_size_full"
+-        app:layout_constraintRight_toRightOf="parent"
+-        app:layout_constraintTop_toTopOf="parent"
+-        app:layout_constraintBottom_toBottomOf="parent"
+-        android:layout_marginBottom="32dp"
+-        android:layout_marginRight="32dp">
+-
+-        <com.metallic.chiaki.touchcontrols.ButtonView
+-            android:id="@+id/crossButtonView"
+-            android:layout_width="@dimen/control_face_button_size_full"
+-            android:layout_height="@dimen/control_face_button_size_half"
+-            android:paddingLeft="@dimen/control_face_button_padding_to_full"
+-            android:paddingRight="@dimen/control_face_button_padding_to_full"
+-            android:paddingTop="@dimen/control_face_button_padding_to_center"
+-            android:paddingBottom="@dimen/control_face_button_padding_to_outside"
+-            app:drawableIdle="@drawable/control_button_cross"
+-            app:drawablePressed="@drawable/control_button_cross_pressed"
+-            app:layout_constraintLeft_toLeftOf="parent"
+-            app:layout_constraintRight_toRightOf="parent"
+-            app:layout_constraintBottom_toBottomOf="parent"/>
+-
+-        <com.metallic.chiaki.touchcontrols.ButtonView
+-            android:id="@+id/moonButtonView"
+-            android:layout_width="@dimen/control_face_button_size_half"
+-            android:layout_height="@dimen/control_face_button_size_full"
+-            android:paddingTop="@dimen/control_face_button_padding_to_full"
+-            android:paddingBottom="@dimen/control_face_button_padding_to_full"
+-            android:paddingLeft="@dimen/control_face_button_padding_to_center"
+-            android:paddingRight="@dimen/control_face_button_padding_to_outside"
+-            app:drawableIdle="@drawable/control_button_moon"
+-            app:drawablePressed="@drawable/control_button_moon_pressed"
+-            app:layout_constraintRight_toRightOf="parent"
+-            app:layout_constraintTop_toTopOf="parent"
+-            app:layout_constraintBottom_toBottomOf="parent"/>
+-
+-        <com.metallic.chiaki.touchcontrols.ButtonView
+-            android:id="@+id/pyramidButtonView"
+-            android:layout_width="@dimen/control_face_button_size_full"
+-            android:layout_height="@dimen/control_face_button_size_half"
+-            android:paddingLeft="@dimen/control_face_button_padding_to_full"
+-            android:paddingRight="@dimen/control_face_button_padding_to_full"
+-            android:paddingBottom="@dimen/control_face_button_padding_to_center"
+-            android:paddingTop="@dimen/control_face_button_padding_to_outside"
+-            app:drawableIdle="@drawable/control_button_pyramid"
+-            app:drawablePressed="@drawable/control_button_pyramid_pressed"
+-            app:layout_constraintLeft_toLeftOf="parent"
+-            app:layout_constraintRight_toRightOf="parent"
+-            app:layout_constraintTop_toTopOf="parent"/>
+-
+-        <com.metallic.chiaki.touchcontrols.ButtonView
+-            android:id="@+id/boxButtonView"
+-            android:layout_width="@dimen/control_face_button_size_half"
+-            android:layout_height="@dimen/control_face_button_size_full"
+-            android:paddingTop="@dimen/control_face_button_padding_to_full"
+-            android:paddingBottom="@dimen/control_face_button_padding_to_full"
+-            android:paddingRight="@dimen/control_face_button_padding_to_center"
+-            android:paddingLeft="@dimen/control_face_button_padding_to_outside"
+-            app:drawableIdle="@drawable/control_button_box"
+-            app:drawablePressed="@drawable/control_button_box_pressed"
+-            app:layout_constraintLeft_toLeftOf="parent"
+-            app:layout_constraintTop_toTopOf="parent"
+-            app:layout_constraintBottom_toBottomOf="parent" />
+-
+-    </androidx.constraintlayout.widget.ConstraintLayout>
+-
+-
+-    <com.metallic.chiaki.touchcontrols.ButtonView
+-        android:id="@+id/l3ButtonView"
+-        android:layout_width="64dp"
+-        android:layout_height="64dp"
+-        app:drawableIdle="@drawable/control_button_l3"
+-        app:drawablePressed="@drawable/control_button_l3_pressed"
+-        app:layout_constraintLeft_toLeftOf="parent"
+-        app:layout_constraintBottom_toBottomOf="parent"/>
+-
+-    <com.metallic.chiaki.touchcontrols.ButtonView
+-        android:id="@+id/r3ButtonView"
+-        android:layout_width="64dp"
+-        android:layout_height="64dp"
+-        app:drawableIdle="@drawable/control_button_r3"
+-        app:drawablePressed="@drawable/control_button_r3_pressed"
+-        app:layout_constraintRight_toRightOf="parent"
+-        app:layout_constraintBottom_toBottomOf="parent"/>
+-
+-
+-    <com.metallic.chiaki.touchcontrols.ButtonView
+-        android:id="@+id/psButtonView"
+-        android:layout_width="48dp"
+-        android:layout_height="48dp"
+-        android:padding="8dp"
+-        app:drawableIdle="@drawable/control_button_home"
+-        app:drawablePressed="@drawable/control_button_home_pressed"
+-        app:layout_constraintLeft_toLeftOf="parent"
+-        app:layout_constraintRight_toRightOf="parent"
+-        app:layout_constraintBottom_toBottomOf="parent"/>
+-
+-
+-    <com.metallic.chiaki.touchcontrols.ButtonView
+-        android:id="@+id/l2ButtonView"
+-        android:layout_width="88dp"
+-        android:layout_height="80dp"
+-        android:paddingTop="8dp"
+-        android:paddingBottom="8dp"
+-        android:paddingRight="8dp"
+-        android:paddingLeft="16dp"
+-        app:drawableIdle="@drawable/control_button_l2"
+-        app:drawablePressed="@drawable/control_button_l2_pressed"
+-        app:layout_constraintLeft_toLeftOf="parent"
+-        app:layout_constraintTop_toTopOf="parent"/>
+-
+-    <com.metallic.chiaki.touchcontrols.ButtonView
+-        android:id="@+id/l1ButtonView"
+-        android:layout_width="80dp"
+-        android:layout_height="80dp"
+-        android:padding="8dp"
+-        android:layout_marginTop="32dp"
+-        android:layout_marginLeft="40dp"
+-        app:drawableIdle="@drawable/control_button_l1"
+-        app:drawablePressed="@drawable/control_button_l1_pressed"
+-        app:layout_constraintLeft_toLeftOf="parent"
+-        app:layout_constraintTop_toTopOf="parent"/>
+-
+-    <com.metallic.chiaki.touchcontrols.ButtonView
+-        android:id="@+id/shareButtonView"
+-        android:layout_width="48dp"
+-        android:layout_height="48dp"
+-        android:padding="8dp"
+-        android:layout_marginLeft="32dp"
+-        app:drawableIdle="@drawable/control_button_share"
+-        app:drawablePressed="@drawable/control_button_share_pressed"
+-        app:layout_constraintLeft_toRightOf="@id/l2ButtonView"
+-        app:layout_constraintTop_toTopOf="parent"/>
+-
+-    <com.metallic.chiaki.touchcontrols.ButtonView
+-        android:id="@+id/r2ButtonView"
+-        android:layout_width="88dp"
+-        android:layout_height="80dp"
+-        android:paddingTop="8dp"
+-        android:paddingRight="16dp"
+-        android:paddingLeft="8dp"
+-        android:paddingBottom="8dp"
+-        app:drawableIdle="@drawable/control_button_r2"
+-        app:drawablePressed="@drawable/control_button_r2_pressed"
+-        app:layout_constraintRight_toRightOf="parent"
+-        app:layout_constraintTop_toTopOf="parent"/>
+-
+-    <com.metallic.chiaki.touchcontrols.ButtonView
+-        android:id="@+id/r1ButtonView"
+-        android:layout_width="80dp"
+-        android:layout_height="80dp"
+-        android:padding="8dp"
+-        android:layout_marginTop="32dp"
+-        android:layout_marginRight="40dp"
+-        app:drawableIdle="@drawable/control_button_r1"
+-        app:drawablePressed="@drawable/control_button_r1_pressed"
+-        app:layout_constraintRight_toRightOf="parent"
+-        app:layout_constraintTop_toTopOf="parent"/>
+-
+-    <com.metallic.chiaki.touchcontrols.ButtonView
+-        android:id="@+id/optionsButtonView"
+-        android:layout_width="48dp"
+-        android:layout_height="48dp"
+-        android:padding="8dp"
+-        android:layout_marginRight="32dp"
+-        app:drawableIdle="@drawable/control_button_options"
+-        app:drawablePressed="@drawable/control_button_options_pressed"
+-        app:layout_constraintRight_toLeftOf="@id/r2ButtonView"
+-        app:layout_constraintTop_toTopOf="parent" />
+-
+-</androidx.constraintlayout.widget.ConstraintLayout>
+\ No newline at end of file
+--- a/android/app/src/main/res/layout/fragment_touchpad_only.xml
++++ /dev/null
+@@ -1,30 +0,0 @@
+-<?xml version="1.0" encoding="utf-8"?>
+-<androidx.constraintlayout.widget.ConstraintLayout
+-    xmlns:android="http://schemas.android.com/apk/res/android"
+-    xmlns:app="http://schemas.android.com/apk/res-auto"
+-    xmlns:tools="http://schemas.android.com/tools"
+-    android:layout_width="match_parent"
+-    android:layout_height="match_parent"
+-    android:clipChildren="false">
+-
+-    <com.metallic.chiaki.touchcontrols.ControlsBackgroundView
+-        android:layout_width="match_parent"
+-        android:layout_height="match_parent"
+-        tools:layout_editor_absoluteX="0dp"
+-        tools:layout_editor_absoluteY="90dp" />
+-
+-    <com.metallic.chiaki.touchcontrols.TouchpadView
+-        android:id="@+id/touchpadView"
+-        android:layout_width="0dp"
+-        android:layout_height="0dp"
+-        app:drawableIdle="@drawable/control_touchpad"
+-        app:drawablePressed="@drawable/control_touchpad_pressed"
+-        app:layout_constraintDimensionRatio="1920:942"
+-        app:layout_constraintLeft_toLeftOf="parent"
+-        app:layout_constraintRight_toRightOf="parent"
+-        app:layout_constraintTop_toTopOf="parent"
+-        app:layout_constraintBottom_toBottomOf="parent"
+-        android:layout_marginLeft="80dp"
+-        android:layout_marginRight="80dp"/>
+-
+-</androidx.constraintlayout.widget.ConstraintLayout>
+\ No newline at end of file
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -1,6 +1,6 @@
+ <resources>
+-    <string name="app_name">Chiaki</string>
+-    <string name="title_main">Chiaki 千秋</string>
++    <string name="app_name">Chiaki Controller</string>
++    <string name="title_main">Chiaki Controller</string>
+     <string name="title_settings">Settings</string>
+     <string name="alert_message_standby_wakeup">The Console is currently in standby mode. Do you want to send a Wakeup packet instead of trying to connect immediately?</string>
+     <string name="alert_message_session_quit">Session has quit: %s</string>
+@@ -121,4 +121,14 @@
+     <string name="preferences_fps_key">stream_fps</string>
+     <string name="preferences_bitrate_key">stream_bitrate</string>
+     <string name="preferences_codec_key">stream_codec</string>
++    <string name="controller_only_title">Controller adaptor — play on your TV</string>
++    <string name="controller_only_connecting">Connecting to PS5…</string>
++    <string name="controller_only_connected">Connected — controller is live on the PS5</string>
++    <string name="controller_only_disconnected">Disconnected</string>
++    <string name="controller_only_no_controller">Controller: none seen yet — connect the DS4 to this phone</string>
++    <string name="controller_only_controller">Controller: %s</string>
++    <string name="controller_only_touchpad_none">Touchpad: no swipe/click seen yet</string>
++    <string name="controller_only_touchpad_seen">Touchpad: %1$d swipes, %2$d clicks, last at %3$d,%4$d</string>
++    <string name="controller_only_version">Chiaki Controller %s — no video, no on-screen buttons</string>
++    <string name="controller_only_disconnect">Disconnect</string>
+ </resources>
+--- a/android/app/src/main/res/xml/preferences.xml
++++ b/android/app/src/main/res/xml/preferences.xml
+@@ -25,17 +25,7 @@
+             app:summary="@string/preferences_rumble_enabled_summary"
+             app:icon="@drawable/ic_rumble" />
+ 
+-        <SwitchPreference
+-            app:key="@string/preferences_motion_enabled_key"
+-            app:title="@string/preferences_motion_enabled_title"
+-            app:summary="@string/preferences_motion_enabled_summary"
+-            app:icon="@drawable/ic_motion" />
+ 
+-        <SwitchPreference
+-            app:key="@string/preferences_button_haptic_enabled_key"
+-            app:title="@string/preferences_button_haptic_enabled_title"
+-            app:summary="@string/preferences_button_haptic_enabled_summary"
+-            app:icon="@drawable/ic_button_haptic" />
+ 
+         <SwitchPreference
+             app:key="@string/preferences_log_verbose_key"
+@@ -49,33 +39,6 @@
+             app:title="@string/preferences_logs_title"
+             app:fragment="com.metallic.chiaki.settings.SettingsLogsFragment"
+             app:icon="@drawable/ic_log"/>
+-    </PreferenceCategory>
+-
+-    <PreferenceCategory
+-        app:key="category_stream"
+-        app:title="@string/preferences_category_title_stream">
+-        <ListPreference
+-            app:key="@string/preferences_resolution_key"
+-            app:title="@string/preferences_resolution_title"
+-            app:summary="%s"
+-            app:icon="@drawable/ic_resolution"/>
+-
+-        <ListPreference
+-            app:key="@string/preferences_fps_key"
+-            app:title="@string/preferences_fps_title"
+-            app:summary="%s"
+-            app:icon="@drawable/ic_fps"/>
+-
+-        <EditTextPreference
+-            app:key="@string/preferences_bitrate_key"
+-            app:title="@string/preferences_bitrate_title"
+-            app:icon="@drawable/ic_bitrate"/>
+-
+-        <ListPreference
+-            app:key="@string/preferences_codec_key"
+-            app:title="@string/preferences_codec_title"
+-            app:summary="%s"
+-            app:icon="@drawable/ic_codec"/>
+     </PreferenceCategory>
+ 
+     <PreferenceCategory
+--- a/lib/src/session.c
++++ b/lib/src/session.c
+@@ -256,7 +256,11 @@
+ 	memcpy(session->connect_info.did + sizeof(session->connect_info.did) - sizeof(did_suffix), did_suffix, sizeof(did_suffix));
+ 
+ 	if(connect_info->audio_video_disabled & CHIAKI_VIDEO_DISABLED)
+-		chiaki_connect_video_profile_preset(&session->connect_info.video_profile, CHIAKI_VIDEO_RESOLUTION_PRESET_360p, 0);
++		// Controller-only: stock passed fps preset 0 here, which
++		// puts max_fps=0 in the launch spec. Ask for a known
++		// 360p/30/2000/H264 profile instead; packets are still
++		// dropped in takion because video is disabled.
++		chiaki_connect_video_profile_preset(&session->connect_info.video_profile, CHIAKI_VIDEO_RESOLUTION_PRESET_360p, CHIAKI_VIDEO_FPS_PRESET_30);
+ 	else
+ 		session->connect_info.video_profile = connect_info->video_profile;
+ 	session->connect_info.disable_audio_video = connect_info->audio_video_disabled;
