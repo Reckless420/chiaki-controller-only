@@ -2,7 +2,7 @@
 
 Controller-only adaptor + trigger mods (patch 02) +
 stream dropdown (patch 03) + aim assist/anti-recoil
-(patch 04) + launch-crash fix (patch 05, controller5). App name
+(patch 04) + launch-crash fixes (patches 05-06, controller6). App name
 stays **Chiaki Controller**, repo stays
 `Reckless420/chiaki-controller-only`.
 
@@ -360,3 +360,27 @@ Install: uninstall the crashing controller4 first if install
 over it fails (debug signing differs per CI run); no data
 clear needed otherwise, settings/registration are kept on
 install-over.
+
+Patch 06 (controller6) built locally 2026-12-31: controller5
+still black-flashed and closed on icon tap after uninstall +
+fresh install (stale install ruled out), and the patch 05
+"Launch error" screen never showed. Launch-path diff vs the
+working aim-assist build and pristine stock is minimal
+(app id/version, FileProvider authority, strings, decoder
+removal; manifest/theme/layout/gradle otherwise stock), so
+the failure is before/outside the patch 05 catch, async
+after onCreate, or native. Patch 06: ControllerApplication
+uncaught-exception capture to last_crash.txt + next-launch
+safe mode showing the trace (tap to clear + retry); whole
+MainActivity.onCreate guarded incl. inflation; discovery
+default OFF so launch touches no native code (turn Discovery
+on from the main menu once open; manual console/register
+work without it); explicit abiFilters arm64 first;
+extractNativeLibs=true; CI inspects the built APK and fails
+if lib/arm64-v8a/libchiaki-jni.so, libc++_shared.so or dex
+are missing, printing badging + signing cert. Test: uninstall
+old build first (debug signing differs per CI run), fresh
+install controller6, tap icon. Opens = turn Discovery on in
+menu and note if that crashes. Black flash then closes =
+tap icon again: safe mode should show the saved crash trace,
+screenshot it. Upload on Ashton's yes.
