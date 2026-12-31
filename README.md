@@ -2,7 +2,7 @@
 
 Controller-only adaptor + trigger mods (patch 02) +
 stream dropdown (patch 03) + aim assist/anti-recoil
-(patch 04). App name
+(patch 04) + launch-crash fix (patch 05, controller5). App name
 stays **Chiaki Controller**, repo stays
 `Reckless420/chiaki-controller-only`.
 
@@ -343,11 +343,20 @@ ships the same flag), touchpad feel, input latency, battery.
 - `UPLOAD.md` — exact repo-creation/upload/build steps and
   current status.
 
-Status: patch 01 uploaded to the separate public repo, run
-#1 green (compiled only), base adaptor S25+ test pending.
-Patch 02 (trigger mods, controller2) uploaded, run #3
-green (compiled only). Patch 03 (stream-screen toggle
-dropdown, controller3) built locally, upload still pending.
-Patch 04 (aim assist + anti-recoil, controller4) built
-locally and audited; patches 03+04 can upload together on
-Ashton's yes. Nothing is phone-proven until his S25+ test.
+Status: patches 01+02 uploaded, runs green (compiled only).
+Patches 03+04 uploaded 2026-12-31, run #5 green, but the
+controller4 build crashed instantly on icon tap on Ashton's
+S25+ (nothing opened; earlier builds were never phone-tested,
+so the launch bug may predate 03/04 — the dropdown panel is
+stream-screen only and is not inflated at launch).
+Patch 05 (controller5) built locally: stock native linking
+restored (mediandk+oboe, decoder code still removed),
+native/discovery/launch failures caught and shown on screen
+instead of closing the app, bare-% strings fixed. Upload on
+Ashton's yes; GitHub build = compile proof, his S25+ tap =
+launch proof. If it still fails, the main screen now shows
+"Launch error (screenshot this): ..." — send that screenshot.
+Install: uninstall the crashing controller4 first if install
+over it fails (debug signing differs per CI run); no data
+clear needed otherwise, settings/registration are kept on
+install-over.
