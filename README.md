@@ -2,7 +2,7 @@
 
 Controller-only adaptor + trigger mods (patch 02) +
 stream dropdown (patch 03) + aim assist/anti-recoil
-(patch 04) + launch-crash fixes (patches 05-06, controller6). App name
+(patch 04) + launch-crash fixes (patches 05-07, controller7). App name
 stays **Chiaki Controller**, repo stays
 `Reckless420/chiaki-controller-only`.
 
@@ -384,3 +384,47 @@ install controller6, tap icon. Opens = turn Discovery on in
 menu and note if that crashes. Black flash then closes =
 tap icon again: safe mode should show the saved crash trace,
 screenshot it. Upload on Ashton's yes.
+
+Patch 07 (controller7) built locally 2026-12-31: ROOT CAUSE
+FOUND. Controller6's patch 06 error screen showed it on
+Ashton's S25+: InflateException inflating activity_main
+line 60, "Could not inflate Behavior subclass
+com.metallic.chiaki.controller.main.
+FloatingActionButtonBackgroundBehavior". Stock
+activity_main.xml used relative layout_behavior names
+(".main.FloatingActionButtonBackgroundBehavior" and
+".main.FloatingActionButtonSpeedDialBehavior").
+CoordinatorLayout resolves a leading-dot behavior name
+against the runtime package (applicationId), not the code
+namespace. Patch 01 changed applicationId to
+com.metallic.chiaki.controller (install alongside the other
+Chiaki builds; namespace stayed com.metallic.chiaki), which
+silently repointed both behaviors at a package containing
+no classes. That is the black-flash-and-close on every
+build controller1-6. Manifest android:name=".main.
+MainActivity" was never broken: AGP resolves manifest
+names against the namespace. Fix: both layout_behavior
+values now use full names com.metallic.chiaki.main.
+FloatingActionButton*Behavior; no package renames. Audit
+of every XML class reference (custom view tags,
+layout_behavior, app:fragment, manifest components,
+tools:context, menus/preferences) found exactly these 2
+broken references; preferences.xml fragments already use
+full names, and the only other
+com.metallic.chiaki.controller strings in the tree are the
+legitimate applicationId and FileProvider authority.
+scripts/check-controller-only.py now audits every XML
+class reference under both resolution rules (runtime
+applicationId vs manifest namespace) and fails on any
+relative layout_behavior, so this cannot regress (912/912
+audits; reverting the two names makes it fail naming the
+exact missing class from the screenshot). Patch 06
+protections kept: discovery still default OFF for the
+first-open test (turn Discovery on in the main menu once
+it opens; manual console/register work without it), crash
+capture + safe mode, CI APK inspection. Test: uninstall
+old build first (debug signing differs per CI run), fresh
+install controller7, tap icon: main screen should open.
+Then Discovery on in menu, register/connect PS5, DS4 +
+touchpad + trigger/aim toggles. Upload on Ashton's yes;
+GitHub build = compile proof, his S25+ tap = launch proof.
