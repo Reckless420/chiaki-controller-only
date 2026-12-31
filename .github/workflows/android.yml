@@ -4,9 +4,11 @@
 # aim-assist (Reckless420/chiaki-aim-assist). This repo holds
 # only the patches + this workflow; the build checks out
 # clean stock chiaki-ng v1.10.1, applies patch 01
-# (controller-only adaptor) then patch 02 (trigger mods:
+# (controller-only adaptor), patch 02 (trigger mods:
 # calibration, deadzone/curve, release smoothing, hair
-# triggers, rapid fire aim-only; all default off), and
+# triggers, rapid fire aim-only; all default off) and
+# patch 03 (on/off toggle dropdown on the stream screen) and
+# patch 04 (aim assist + anti-recoil toggles, offline/story), and
 # builds the debug APK. No video on the phone, no on-screen
 # buttons, DS4 touchpad forwarded, play on the TV.
 #
@@ -46,6 +48,14 @@ jobs:
       - name: Apply trigger-mods patch
         working-directory: src
         run: patch -p1 < ../controller/patches/02-trigger-mods.patch
+
+      - name: Apply stream-toggle-dropdown patch
+        working-directory: src
+        run: patch -p1 < ../controller/patches/03-stream-toggle-dropdown.patch
+
+      - name: Apply aim-recoil-mods patch
+        working-directory: src
+        run: patch -p1 < ../controller/patches/04-aim-recoil-mods.patch
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
