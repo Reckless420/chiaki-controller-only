@@ -1,6 +1,8 @@
 # Chiaki Controller — adaptor controller mod
 
-Controller-only adaptor + trigger mods (patch 02). App name
+Controller-only adaptor + trigger mods (patch 02) +
+stream dropdown (patch 03) + aim assist/anti-recoil
+(patch 04). App name
 stays **Chiaki Controller**, repo stays
 `Reckless420/chiaki-controller-only`.
 
@@ -16,8 +18,9 @@ swipe + click forwarded to the game.
 Separate app and separate repo from frame-gen
 (`Reckless420/chiaki-ng`) and aim assist
 (`Reckless420/chiaki-aim-assist`), so it doesn't mess with
-either. Based on clean stock chiaki-ng 1.10.1. No aim assist,
-no frame generation, no anti-recoil.
+either. Based on clean stock chiaki-ng 1.10.1. No frame
+generation; aim assist/anti-recoil are patch 04 toggles,
+default off (below).
 
 ## Install / first use
 
@@ -109,8 +112,17 @@ main fix; hair triggers are for shooters.
 Each mod is its own toggle in Settings → **Adaptor
 controller mod — triggers**, **all default OFF = completely
 stock input**. No trigger swap, no profiles (both dropped in
-planning). Settings are set before connecting; the black
-status screen shows active mods plus live **raw % → output %**
+planning). Sliders/values are set in Settings; since patch
+03 the black status screen also has a **Trigger mods ▾**
+dropdown with the six on/off toggles only (same names, same
+saved settings as the Settings tab), applying live
+mid-session without disconnecting — e.g. COD with hair
+triggers/rapid fire on, then switch to GTA and flip hair/
+rapid OFF and calibration/smoothing ON for driving and the
+workout zone-hold, all without leaving the stream screen.
+The panel stays open while flipping several toggles; tap
+outside it, **Close**, or Back to dismiss. The black status
+screen shows active mods plus live **raw % → output %**
 for L2/R2, so a screenshot proves what the mod did.
 
 - **Trigger calibration** — tap **Calibrate triggers** on
@@ -142,8 +154,109 @@ Order of operations: calibration/saturation →
 deadzone/curve → hair override (per side) → release
 smoothing → rapid fire taps the final R2 output. No stuck
 inputs on disconnect/pause; touchpad/buttons/sticks
-untouched. Build identity: `1.10.1-controller2` on the
-status screen.
+untouched. Build identity: `1.10.1-controller4` on the
+status screen (patch 04 aim/recoil).
+
+
+## Aim assist + anti-recoil (patch 04, offline/story only)
+
+Ashton: *"Just aim assist and recoil i think matters most"*
+from the ScottishTryHard v4.0 Zen script he supplied.
+**Aim assist + anti-recoil behaviour adapted from
+ScottishTryHard v4.0 by Taylordrift21 (free script)**,
+reimplemented in our own Kotlin — no GPC code copied.
+Fire/misc mods, profiles, OLED menu, layouts/remaps,
+handgun/drive mode and quick toggles from that script are
+NOT included. Rotational aim assist here is stick
+micro-movement that keeps the game's own rotational assist
+engaged; it is not AI/target detection (video is dropped).
+**Offline/story only, never online** — same rule as rapid
+fire. Each mod its own toggle in Settings → **Adaptor
+controller mod — aim assist + anti-recoil**, all default
+OFF = stock sticks; on/off switches also in the stream
+screen **Controller mods ▾** dropdown (14 switches now,
+panel scrolls; sliders stay in Settings), applying live.
+
+- **Standard anti-recoil** — vertical/horizontal strength
+  -99..99, activation ADS+Fire / Fire only / both, mode
+  Legacy (fixed) or Rumble (vertical += rumble/2 while
+  rumble 11-89; PS5 rumble events do reach the app, fed to
+  the engine even if phone vibration is off).
+- **Advanced step anti-recoil** — V/H start/mid/end over
+  three equal phases (time slider in 0.1 s, default 10 =
+  1.0 s total, End then holds), modes Standard / Rumble /
+  Hybrid (rumble on start phase only).
+- **Recoil on the fly** — while aiming, D-pad Up/Down
+  adjusts standard AR vertical by 2 and saves it (script
+  step; script used configurable buttons, we use D-pad).
+- **Taylor Assist** — versions V4/V5/V5+Boost/V6/V6++
+  (polar-offset vs direct phases at 1000/1200 ms of fire),
+  type Polar/Linear/Mixed, 13 shapes (Circular, Tall/Wide
+  Oval, Spiral Oval, Spiral, Helix, KITT, Vertical Flare,
+  Tartan Army, Jupiter, Bishop, Blade, Oscilirate),
+  shape-direction, ADS speed, speed, radius, boost on fire
+  (+ invert, strength, speed; rumble-fed), tracking
+  (+ size, speed), activation ADS or Fire / ADS+Fire /
+  Fire only / both. Angle advances at ADS speed while the
+  stick is near centre (<10%), else Speed, as in the script.
+- **Batts Assist** — sticky square: +RY, +RX+LX, -RY,
+  -RX-LX steps of sticky time, size slider, same activation
+  choices.
+- **Strafe Assist** — left-stick wiggle alternating every
+  20 ms for the first active-time ms of firing (script
+  combo cadence with Taylor's internal angle at 0).
+- **Headshot Assist** — upward right-stick offset for the
+  first hold-time ms of firing.
+- **Auto Aim** — in the script this is simply: firing
+  forces ADS on (and satisfies AR/AA activation gates).
+  Implemented exactly that way.
+
+Stick order: physical stick → Taylor/Batts micro-movement
+→ strafe → headshot → anti-recoil → clamp. AR/Batts/
+strafe/headshot use the script's headroom-scaled offset
+(`out = cur + value*(100-|cur|)/100`), so a hard user push
+is fought less and never overridden; Taylor adds its curve
+point directly, clamped. Script scale -100..100 on a 10 ms
+loop converts to Chiaki Short sticks (×327.67) with angle
+advance scaled by dt/10. Ashton feels no input delay
+through the adaptor chain, so defaults are the script's
+as-is, not pre-dampened.
+
+Defaults (script source): AR strengths 0 (script ships 0,
+set per gun — start V 15-25), activation ADS+Fire, Legacy;
+step strengths 0, times 10 (script reads 0, unusable);
+Taylor from the script Default preset row — Circular,
+ADS speed 8, speed 15, radius 15, boost strength/speed 5,
+tracking size/speed 2 — with type Polar and version V5
+(script Default row type/version are disabled); Batts size
+10, time 20; strafe active 300 ms, strength 50; headshot
+strength 20, hold 800 ms. AA activation default ADS or
+Fire (script fire-type 0).
+
+### Aim/recoil test steps (controller4, offline/story)
+
+1. Dropdown: flip **Taylor Assist** on mid-session, ADS in
+   an offline shooter — crosshair should trace a tiny
+   circle; radius slider up = bigger circle, down = subtler.
+   Too shaky: radius 15 → 8-10, ADS speed 8 → 5. No feel:
+   radius up, check activation is ADS or Fire.
+2. **Standard anti-recoil** on, vertical 20, ADS+Fire:
+   full-auto into a wall offline — climb should reduce.
+   Still climbing: +5 steps (or Recoil on the fly: aim +
+   D-pad Up). Pulling down: -5. Horizontal only if it
+   consistently drifts one way.
+3. **Step AR** instead of standard for guns whose recoil
+   kicks then settles: e.g. V start 25, mid 18, end 14,
+   time 10. Rumble mode if fixed strength feels uneven
+   shot to shot.
+4. **Batts** alone vs Taylor alone vs both — sticky feel
+   differs; size 10/time 20 start, smaller size if it
+   fights your aim.
+5. Strafe/headshot: short early-fire effects only; if
+   headshot overshoots, strength 20 → 10.
+6. Auto Aim: hip-fire should snap ADS on. All toggles off
+   = stock sticks exactly. Screenshot status (active mods
+   line) + session log if anything sticks or fights.
 
 ## Build
 
@@ -175,7 +288,18 @@ audits, touchpad mapping model).
 6. If anything fails: screenshot the black status screen
    and send the session log (Settings → Logs).
 
-### Trigger-mod test steps (controller2)
+### Trigger-mod test steps (controller3)
+
+0. Dropdown live-flip (the COD → GTA case): connect, tap
+   **Trigger mods ▾** on the black screen, turn **Hair
+   trigger L2/R2 + Rapid fire** ON (COD setup), close the
+   panel (tap outside / Close / Back), confirm the status
+   line lists them and touchpad swipe/click still works
+   with no phone cursor. Reopen the dropdown, flip hair/
+   rapid OFF and **Trigger calibration + Release
+   smoothing** ON (GTA setup) — panel stays open while
+   flipping, changes apply immediately with no disconnect,
+   and Settings later shows the same on/off states.
 
 1. Settings → Adaptor controller mod: turn on **Trigger
    calibration** only. Connect, tap **Calibrate triggers**,
@@ -221,6 +345,9 @@ ships the same flag), touchpad feel, input latency, battery.
 
 Status: patch 01 uploaded to the separate public repo, run
 #1 green (compiled only), base adaptor S25+ test pending.
-Patch 02 (trigger mods, controller2) built locally and
-audited; upload/build only on Ashton's yes. Nothing is
-phone-proven until his S25+ test.
+Patch 02 (trigger mods, controller2) uploaded, run #3
+green (compiled only). Patch 03 (stream-screen toggle
+dropdown, controller3) built locally, upload still pending.
+Patch 04 (aim assist + anti-recoil, controller4) built
+locally and audited; patches 03+04 can upload together on
+Ashton's yes. Nothing is phone-proven until his S25+ test.
