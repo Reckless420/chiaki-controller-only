@@ -1,0 +1,373 @@
+# Patch 03 - Stream-screen trigger-mod toggle dropdown
+#
+# Ashton (2026-12-31): "add a drop down menu while on the
+# stream screen to turn toggles on and off too. Only on
+# add off but main setting are still the the main settings
+# tab". Use case: COD (hair triggers/rapid fire on), then
+# GTA (workout zone-hold: hair/rapid OFF, calibration/
+# smoothing ON) without disconnecting.
+#
+# - "Trigger mods" button on the black status screen opens
+#   a panel with ONLY the six on/off toggles, same names as
+#   Settings (labels reuse the Settings title strings).
+#   No sliders/curve picker/reset - those stay in Settings.
+# - Switches write the SAME preference keys as Settings
+#   (single source of truth, no new keys); panel re-syncs
+#   from preferences on every open.
+# - Live apply: StreamInput.reloadTriggerSettings() reloads
+#   the engine snapshot + resets smoothing/rapid/hair state
+#   (no stuck inputs mid-press) and resends current state.
+# - Panel stays open while flipping several toggles; tap
+#   outside / Close / Back dismisses. Controls are
+#   focusable=false and pointer capture is re-requested on
+#   open/close so phone taps cannot steal capture and turn
+#   the DS4 touchpad into a cursor clicking the toggles.
+# - Calibration toggle only enables/disables; capture is
+#   still the Calibrate triggers button flow.
+# - Version 1.10.1-controller3.
+#
+# Apply after patches 01+02, from the repo root:
+#   patch -p1 < patches/01-controller-only.patch
+#   patch -p1 < patches/02-trigger-mods.patch
+#   patch -p1 < patches/03-stream-toggle-dropdown.patch
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -28,8 +28,8 @@
+         applicationId "com.metallic.chiaki.controller"
+         minSdk 24
+         targetSdk 35
+-        versionCode 13
+-        versionName "$chiakiVersion-controller2"
++        versionCode 14
++        versionName "$chiakiVersion-controller3"
+         externalNativeBuild {
+             cmake {
+                 arguments "-DCHIAKI_ENABLE_TESTS=OFF",
+--- a/android/app/src/main/java/com/metallic/chiaki/session/StreamInput.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/session/StreamInput.kt
+@@ -60,9 +60,25 @@
+ 	}
+ 
+ 	// Adaptor controller mod: trigger shaping engine. Settings
+-	// snapshot at session start (Settings is reachable before
+-	// connecting); calibration capture reloads it live.
++	// snapshot at session start; calibration capture and the
++	// stream-screen toggle dropdown reload it live (patch 03),
++	// so flipping a toggle mid-session applies without a
++	// reconnect (COD hair/rapid on -> GTA calibration/smoothing
++	// on, hair/rapid off).
+ 	private val triggerEngine = TriggerModEngine(preferences.triggerSettings())
++
++	// Patch 03: stream-screen dropdown flipped a toggle (the
++	// preference is already written — same keys as Settings).
++	// Reload the snapshot and reset engine state so smoothing/
++	// rapid/hair state from the old settings cannot stick an
++	// input, then resend from the current physical state.
++	fun reloadTriggerSettings()
++	{
++		triggerEngine.settings = preferences.triggerSettings()
++		triggerEngine.reset()
++		diag("TriggerMods toggles changed live: ${triggerEngine.settings.activeSummary()}")
++		controllerStateUpdated()
++	}
+ 
+ 	val triggerModsSummary: String get() = triggerEngine.settings.activeSummary()
+ 	val rawL2Percent: Int get() = TriggerSettings.percent(triggerEngine.rawL2)
+--- a/android/app/src/main/java/com/metallic/chiaki/stream/StreamActivity.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/stream/StreamActivity.kt
+@@ -46,6 +46,11 @@
+ 	private lateinit var viewModel: StreamViewModel
+ 	private lateinit var binding: ActivityStreamBinding
+ 	private lateinit var insetsController: WindowInsetsControllerCompat
++	private lateinit var preferences: Preferences
++
++	// Patch 03: true while syncing dropdown switches from
++	// preferences, so syncing does not re-fire the listeners.
++	private var syncingTriggerPanel = false
+ 
+ 	// True while this screen wants pointer capture (DS4 touchpad
+ 	// routed to the game instead of moving a phone cursor).
+@@ -130,6 +135,94 @@
+ 		}
+ 	}
+ 
++	// Patch 03: trigger-mods dropdown on the stream screen.
++	// On/off only — sliders/curve/reset stay in Settings. The
++	// switches write the SAME preference keys Settings uses
++	// (single source of truth, DataStore branches from patch
++	// 02), then reload the engine live: flipping COD hair/rapid
++	// off and GTA calibration/smoothing on applies mid-session,
++	// no disconnect. Panel stays open while flipping several.
++	private fun setupTriggerModsPanel()
++	{
++		val toggles = listOf(
++			Triple(binding.toggleCalibration,
++				{ preferences.triggerCalibrationEnabled },
++				{ value: Boolean -> preferences.triggerCalibrationEnabled = value }),
++			Triple(binding.toggleDeadzoneCurve,
++				{ preferences.triggerDeadzoneCurveEnabled },
++				{ value: Boolean -> preferences.triggerDeadzoneCurveEnabled = value }),
++			Triple(binding.toggleReleaseSmoothing,
++				{ preferences.triggerReleaseSmoothingEnabled },
++				{ value: Boolean -> preferences.triggerReleaseSmoothingEnabled = value }),
++			Triple(binding.toggleHairL2,
++				{ preferences.triggerHairL2Enabled },
++				{ value: Boolean -> preferences.triggerHairL2Enabled = value }),
++			Triple(binding.toggleHairR2,
++				{ preferences.triggerHairR2Enabled },
++				{ value: Boolean -> preferences.triggerHairR2Enabled = value }),
++			Triple(binding.toggleRapidFire,
++				{ preferences.triggerRapidFireEnabled },
++				{ value: Boolean -> preferences.triggerRapidFireEnabled = value })
++		)
++		for((switch, _, write) in toggles)
++		{
++			switch.setOnCheckedChangeListener { _, isChecked ->
++				if(syncingTriggerPanel)
++					return@setOnCheckedChangeListener
++				write(isChecked)
++				viewModel.input.reloadTriggerSettings()
++				updateStatus()
++			}
++		}
++		binding.triggerModsButton.setOnClickListener {
++			if(binding.triggerModsScrim.visibility == View.VISIBLE)
++				closeTriggerModsPanel()
++			else
++				openTriggerModsPanel(toggles)
++		}
++		// Tap outside the panel (on the scrim) or Close dismisses.
++		// Panel itself is clickable, so taps on it do not fall
++		// through to the scrim.
++		binding.triggerModsScrim.setOnClickListener { closeTriggerModsPanel() }
++		binding.triggerModsCloseButton.setOnClickListener { closeTriggerModsPanel() }
++	}
++
++	private fun openTriggerModsPanel(
++		toggles: List<Triple<androidx.appcompat.widget.SwitchCompat, () -> Boolean, (Boolean) -> Unit>>)
++	{
++		// Sync from preferences every open, so changes made in
++		// Settings show here and vice versa.
++		syncingTriggerPanel = true
++		for((switch, read, _) in toggles)
++			switch.isChecked = read()
++		syncingTriggerPanel = false
++		binding.triggerModsScrim.visibility = View.VISIBLE
++		// Keep pointer capture while the panel is open: the DS4
++		// touchpad must keep going to the game, never become a
++		// phone cursor that could click these toggles. Panel
++		// controls are focusable=false for the same reason.
++		requestPointerCapture()
++		updateStatus()
++	}
++
++	private fun closeTriggerModsPanel()
++	{
++		binding.triggerModsScrim.visibility = View.GONE
++		// Restore focus + pointer capture in case a phone tap
++		// disturbed either while the panel was open.
++		requestPointerCapture()
++		updateStatus()
++	}
++
++	@Suppress("DEPRECATION")
++	override fun onBackPressed()
++	{
++		if(::binding.isInitialized && binding.triggerModsScrim.visibility == View.VISIBLE)
++			closeTriggerModsPanel()
++		else
++			super.onBackPressed()
++	}
++
+ 	override fun onCreate(savedInstanceState: Bundle?)
+ 	{
+ 		super.onCreate(savedInstanceState)
+@@ -147,9 +240,11 @@
+ 
+ 		viewModel.input.observe(this)
+ 
++		preferences = Preferences(this)
+ 		binding = ActivityStreamBinding.inflate(layoutInflater)
+ 		setContentView(binding.root)
+ 		setupPointerCapture()
++		setupTriggerModsPanel()
+ 
+ 		window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+ 		WindowCompat.setDecorFitsSystemWindows(window, false)
+@@ -183,7 +278,7 @@
+ 		viewModel.session.state.observe(this, Observer { this.stateChanged(it) })
+ 		updateStatus()
+ 
+-		if(Preferences(this).rumbleEnabled)
++		if(preferences.rumbleEnabled)
+ 		{
+ 			val vibrator = getSystemService(VIBRATOR_SERVICE) as Vibrator
+ 			viewModel.session.rumbleState.observe(this, Observer {
+--- a/android/app/src/main/res/layout/activity_stream.xml
++++ b/android/app/src/main/res/layout/activity_stream.xml
+@@ -105,6 +105,23 @@
+             android:layout_gravity="center_horizontal"
+             android:layout_marginTop="20dp" />
+ 
++        <!-- Patch 03: on/off-only trigger-mod dropdown. Sliders
++             stay in Settings. focusable=false everywhere in the
++             panel so phone taps never steal focus (and with it
++             pointer capture) from the root layout — otherwise
++             the DS4 touchpad would become a cursor that could
++             click these very toggles. -->
++        <Button
++            android:id="@+id/triggerModsButton"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_gravity="center_horizontal"
++            android:layout_marginTop="16dp"
++            android:focusable="false"
++            android:focusableInTouchMode="false"
++            android:minHeight="56dp"
++            android:text="@string/controller_only_trigger_mods_button" />
++
+         <Button
+             android:id="@+id/calibrateButton"
+             android:layout_width="wrap_content"
+@@ -121,4 +138,130 @@
+             android:layout_marginTop="24dp"
+             android:text="@string/controller_only_disconnect" />
+     </LinearLayout>
++
++    <!-- Patch 03 dropdown overlay: scrim tap or Close dismisses;
++         panel stays open while flipping several toggles (COD ->
++         GTA switch). Overlay only, status/Disconnect return on
++         close. Switch labels reuse the exact Settings titles. -->
++    <FrameLayout
++        android:id="@+id/triggerModsScrim"
++        android:layout_width="match_parent"
++        android:layout_height="match_parent"
++        android:background="#AA000000"
++        android:clickable="true"
++        android:focusable="false"
++        android:focusableInTouchMode="false"
++        android:visibility="gone">
++
++        <ScrollView
++            android:id="@+id/triggerModsPanel"
++            android:layout_width="340dp"
++            android:layout_height="wrap_content"
++            android:layout_gravity="center"
++            android:layout_margin="24dp"
++            android:background="#1A1A1A"
++            android:clickable="true"
++            android:focusable="false"
++            android:focusableInTouchMode="false">
++
++            <LinearLayout
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:orientation="vertical"
++                android:padding="20dp">
++
++                <TextView
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:text="@string/controller_only_trigger_mods_panel_title"
++                    android:textColor="#FFFFFF"
++                    android:textSize="18sp" />
++
++                <TextView
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:layout_marginTop="4dp"
++                    android:layout_marginBottom="8dp"
++                    android:text="@string/controller_only_trigger_mods_panel_note"
++                    android:textColor="#B0B0B0"
++                    android:textSize="13sp" />
++
++                <androidx.appcompat.widget.SwitchCompat
++                    android:id="@+id/toggleCalibration"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:focusable="false"
++                    android:focusableInTouchMode="false"
++                    android:minHeight="56dp"
++                    android:text="@string/preferences_trigger_calibration_enabled_title"
++                    android:textColor="#FFFFFF"
++                    android:textSize="16sp" />
++
++                <androidx.appcompat.widget.SwitchCompat
++                    android:id="@+id/toggleDeadzoneCurve"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:focusable="false"
++                    android:focusableInTouchMode="false"
++                    android:minHeight="56dp"
++                    android:text="@string/preferences_trigger_deadzone_curve_enabled_title"
++                    android:textColor="#FFFFFF"
++                    android:textSize="16sp" />
++
++                <androidx.appcompat.widget.SwitchCompat
++                    android:id="@+id/toggleReleaseSmoothing"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:focusable="false"
++                    android:focusableInTouchMode="false"
++                    android:minHeight="56dp"
++                    android:text="@string/preferences_trigger_release_smoothing_enabled_title"
++                    android:textColor="#FFFFFF"
++                    android:textSize="16sp" />
++
++                <androidx.appcompat.widget.SwitchCompat
++                    android:id="@+id/toggleHairL2"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:focusable="false"
++                    android:focusableInTouchMode="false"
++                    android:minHeight="56dp"
++                    android:text="@string/preferences_trigger_hair_l2_enabled_title"
++                    android:textColor="#FFFFFF"
++                    android:textSize="16sp" />
++
++                <androidx.appcompat.widget.SwitchCompat
++                    android:id="@+id/toggleHairR2"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:focusable="false"
++                    android:focusableInTouchMode="false"
++                    android:minHeight="56dp"
++                    android:text="@string/preferences_trigger_hair_r2_enabled_title"
++                    android:textColor="#FFFFFF"
++                    android:textSize="16sp" />
++
++                <androidx.appcompat.widget.SwitchCompat
++                    android:id="@+id/toggleRapidFire"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:focusable="false"
++                    android:focusableInTouchMode="false"
++                    android:minHeight="56dp"
++                    android:text="@string/preferences_trigger_rapid_fire_enabled_title"
++                    android:textColor="#FFFFFF"
++                    android:textSize="16sp" />
++
++                <Button
++                    android:id="@+id/triggerModsCloseButton"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:layout_marginTop="12dp"
++                    android:focusable="false"
++                    android:focusableInTouchMode="false"
++                    android:minHeight="56dp"
++                    android:text="@string/controller_only_trigger_mods_close" />
++            </LinearLayout>
++        </ScrollView>
++    </FrameLayout>
+ </FrameLayout>
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -185,4 +185,8 @@
+     <string name="controller_only_touchpad_seen">Touchpad: %1$d swipes, %2$d clicks, last at %3$d,%4$d</string>
+     <string name="controller_only_version">Chiaki Controller %s — no video, no on-screen buttons</string>
+     <string name="controller_only_disconnect">Disconnect</string>
++    <string name="controller_only_trigger_mods_button">Trigger mods ▾</string>
++    <string name="controller_only_trigger_mods_panel_title">Trigger mods — on/off</string>
++    <string name="controller_only_trigger_mods_panel_note">On/off only, applies live. Sliders stay in Settings.</string>
++    <string name="controller_only_trigger_mods_close">Close</string>
+ </resources>

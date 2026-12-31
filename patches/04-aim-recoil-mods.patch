@@ -1,0 +1,1968 @@
+# Patch 04 - Aim assist + anti-recoil mods
+#
+# Ashton (2026-12-31): "Just aim assist and recoil i think
+# matters most" from ScottishTryHard v4.0 (Taylordrift21,
+# free script he supplied). Behaviour adapted, reimplemented
+# in our own Kotlin - no GPC code copied. Credit in README +
+# Settings. Offline/story only, never online.
+#
+# - Standard anti-recoil (V/H, activation, Legacy/Rumble)
+#   and Advanced Step AR (start/mid/end phases, Standard/
+#   Rumble/Hybrid). Rumble level fed from session events.
+# - Recoil on the fly: ADS + D-pad Up/Down adjusts AR
+#   vertical by 2, saved immediately.
+# - Taylor Assist (versions, Polar/Linear/Mixed, 13 shapes,
+#   radius/speed/ADS speed, boost on fire, tracking),
+#   Batts sticky, Strafe, Headshot, Auto Aim (fire forces
+#   ADS, as in the script).
+# - Each mod its own toggle, all default OFF = stock.
+#   Settings sliders/pickers with script defaults; stream
+#   dropdown gains the 8 on/off switches (14 total).
+# - Stick order: Taylor/Batts -> strafe -> headshot ->
+#   anti-recoil -> clamp; headroom-scaled offsets.
+# - Version 1.10.1-controller4.
+#
+# Apply after patches 01+02+03, from the repo root:
+#   patch -p1 < patches/01-controller-only.patch
+#   patch -p1 < patches/02-trigger-mods.patch
+#   patch -p1 < patches/03-stream-toggle-dropdown.patch
+#   patch -p1 < patches/04-aim-recoil-mods.patch
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -28,8 +28,8 @@
+         applicationId "com.metallic.chiaki.controller"
+         minSdk 24
+         targetSdk 35
+-        versionCode 14
+-        versionName "$chiakiVersion-controller3"
++        versionCode 15
++        versionName "$chiakiVersion-controller4"
+         externalNativeBuild {
+             cmake {
+                 arguments "-DCHIAKI_ENABLE_TESTS=OFF",
+--- a/android/app/src/main/java/com/metallic/chiaki/common/Preferences.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/common/Preferences.kt
+@@ -189,6 +189,235 @@
+ 		hairThresholdPercent = triggerHairThresholdPercent,
+ 		rapidFireEnabled = triggerRapidFireEnabled,
+ 		rapidFireRate = triggerRapidFireRate
++	)
++
++	// Adaptor controller mod: aim assist + anti-recoil
++	// (patch 04, behaviour adapted from ScottishTryHard v4.0
++	// by Taylordrift21, free script). Each mod its own toggle,
++	// ALL default off = stock. Every key has a DataStore
++	// get AND put branch in SettingsFragment.
++	val aimStandardArEnabledKey get() = resources.getString(R.string.preferences_aim_standard_ar_enabled_key)
++	var aimStandardArEnabled
++		get() = sharedPreferences.getBoolean(aimStandardArEnabledKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(aimStandardArEnabledKey, value).apply() }
++	val aimStandardArVerticalKey get() = resources.getString(R.string.preferences_aim_standard_ar_vertical_key)
++	var aimStandardArVertical
++		get() = sharedPreferences.getInt(aimStandardArVerticalKey, 0).coerceIn(-99, 99)
++		set(value) { sharedPreferences.edit().putInt(aimStandardArVerticalKey, value.coerceIn(-99, 99)).apply() }
++	val aimStandardArHorizontalKey get() = resources.getString(R.string.preferences_aim_standard_ar_horizontal_key)
++	var aimStandardArHorizontal
++		get() = sharedPreferences.getInt(aimStandardArHorizontalKey, 0).coerceIn(-99, 99)
++		set(value) { sharedPreferences.edit().putInt(aimStandardArHorizontalKey, value.coerceIn(-99, 99)).apply() }
++	val aimStandardArActivationKey get() = resources.getString(R.string.preferences_aim_standard_ar_activation_key)
++	var aimStandardArActivation
++		get() = sharedPreferences.getString(aimStandardArActivationKey, "ads_fire") ?: "ads_fire"
++		set(value) { sharedPreferences.edit().putString(aimStandardArActivationKey, value).apply() }
++	val aimStandardArModeKey get() = resources.getString(R.string.preferences_aim_standard_ar_mode_key)
++	var aimStandardArMode
++		get() = sharedPreferences.getString(aimStandardArModeKey, "legacy") ?: "legacy"
++		set(value) { sharedPreferences.edit().putString(aimStandardArModeKey, value).apply() }
++	val aimStepArEnabledKey get() = resources.getString(R.string.preferences_aim_step_ar_enabled_key)
++	var aimStepArEnabled
++		get() = sharedPreferences.getBoolean(aimStepArEnabledKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(aimStepArEnabledKey, value).apply() }
++	val aimStepArVerticalStartKey get() = resources.getString(R.string.preferences_aim_step_ar_vertical_start_key)
++	var aimStepArVerticalStart
++		get() = sharedPreferences.getInt(aimStepArVerticalStartKey, 0).coerceIn(-99, 99)
++		set(value) { sharedPreferences.edit().putInt(aimStepArVerticalStartKey, value.coerceIn(-99, 99)).apply() }
++	val aimStepArVerticalMidKey get() = resources.getString(R.string.preferences_aim_step_ar_vertical_mid_key)
++	var aimStepArVerticalMid
++		get() = sharedPreferences.getInt(aimStepArVerticalMidKey, 0).coerceIn(-99, 99)
++		set(value) { sharedPreferences.edit().putInt(aimStepArVerticalMidKey, value.coerceIn(-99, 99)).apply() }
++	val aimStepArVerticalEndKey get() = resources.getString(R.string.preferences_aim_step_ar_vertical_end_key)
++	var aimStepArVerticalEnd
++		get() = sharedPreferences.getInt(aimStepArVerticalEndKey, 0).coerceIn(-99, 99)
++		set(value) { sharedPreferences.edit().putInt(aimStepArVerticalEndKey, value.coerceIn(-99, 99)).apply() }
++	val aimStepArVerticalTimeKey get() = resources.getString(R.string.preferences_aim_step_ar_vertical_time_key)
++	var aimStepArVerticalTime
++		get() = sharedPreferences.getInt(aimStepArVerticalTimeKey, 10).coerceIn(1, 99)
++		set(value) { sharedPreferences.edit().putInt(aimStepArVerticalTimeKey, value.coerceIn(1, 99)).apply() }
++	val aimStepArHorizontalStartKey get() = resources.getString(R.string.preferences_aim_step_ar_horizontal_start_key)
++	var aimStepArHorizontalStart
++		get() = sharedPreferences.getInt(aimStepArHorizontalStartKey, 0).coerceIn(-99, 99)
++		set(value) { sharedPreferences.edit().putInt(aimStepArHorizontalStartKey, value.coerceIn(-99, 99)).apply() }
++	val aimStepArHorizontalMidKey get() = resources.getString(R.string.preferences_aim_step_ar_horizontal_mid_key)
++	var aimStepArHorizontalMid
++		get() = sharedPreferences.getInt(aimStepArHorizontalMidKey, 0).coerceIn(-99, 99)
++		set(value) { sharedPreferences.edit().putInt(aimStepArHorizontalMidKey, value.coerceIn(-99, 99)).apply() }
++	val aimStepArHorizontalEndKey get() = resources.getString(R.string.preferences_aim_step_ar_horizontal_end_key)
++	var aimStepArHorizontalEnd
++		get() = sharedPreferences.getInt(aimStepArHorizontalEndKey, 0).coerceIn(-99, 99)
++		set(value) { sharedPreferences.edit().putInt(aimStepArHorizontalEndKey, value.coerceIn(-99, 99)).apply() }
++	val aimStepArHorizontalTimeKey get() = resources.getString(R.string.preferences_aim_step_ar_horizontal_time_key)
++	var aimStepArHorizontalTime
++		get() = sharedPreferences.getInt(aimStepArHorizontalTimeKey, 10).coerceIn(1, 99)
++		set(value) { sharedPreferences.edit().putInt(aimStepArHorizontalTimeKey, value.coerceIn(1, 99)).apply() }
++	val aimStepArActivationKey get() = resources.getString(R.string.preferences_aim_step_ar_activation_key)
++	var aimStepArActivation
++		get() = sharedPreferences.getString(aimStepArActivationKey, "ads_fire") ?: "ads_fire"
++		set(value) { sharedPreferences.edit().putString(aimStepArActivationKey, value).apply() }
++	val aimStepArModeKey get() = resources.getString(R.string.preferences_aim_step_ar_mode_key)
++	var aimStepArMode
++		get() = sharedPreferences.getString(aimStepArModeKey, "standard") ?: "standard"
++		set(value) { sharedPreferences.edit().putString(aimStepArModeKey, value).apply() }
++	val aimRecoilOnFlyEnabledKey get() = resources.getString(R.string.preferences_aim_recoil_on_fly_enabled_key)
++	var aimRecoilOnFlyEnabled
++		get() = sharedPreferences.getBoolean(aimRecoilOnFlyEnabledKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(aimRecoilOnFlyEnabledKey, value).apply() }
++	val aimTaylorEnabledKey get() = resources.getString(R.string.preferences_aim_taylor_enabled_key)
++	var aimTaylorEnabled
++		get() = sharedPreferences.getBoolean(aimTaylorEnabledKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(aimTaylorEnabledKey, value).apply() }
++	val aimTaylorVersionKey get() = resources.getString(R.string.preferences_aim_taylor_version_key)
++	var aimTaylorVersion
++		get() = sharedPreferences.getString(aimTaylorVersionKey, "v5") ?: "v5"
++		set(value) { sharedPreferences.edit().putString(aimTaylorVersionKey, value).apply() }
++	val aimTaylorTypeKey get() = resources.getString(R.string.preferences_aim_taylor_type_key)
++	var aimTaylorType
++		get() = sharedPreferences.getString(aimTaylorTypeKey, "polar") ?: "polar"
++		set(value) { sharedPreferences.edit().putString(aimTaylorTypeKey, value).apply() }
++	val aimTaylorShapeKey get() = resources.getString(R.string.preferences_aim_taylor_shape_key)
++	var aimTaylorShape
++		get() = sharedPreferences.getString(aimTaylorShapeKey, "0") ?: "0"
++		set(value) { sharedPreferences.edit().putString(aimTaylorShapeKey, value).apply() }
++	val aimTaylorShapeDirectionKey get() = resources.getString(R.string.preferences_aim_taylor_shape_direction_key)
++	var aimTaylorShapeDirection
++		get() = sharedPreferences.getBoolean(aimTaylorShapeDirectionKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(aimTaylorShapeDirectionKey, value).apply() }
++	val aimTaylorAdsSpeedKey get() = resources.getString(R.string.preferences_aim_taylor_ads_speed_key)
++	var aimTaylorAdsSpeed
++		get() = sharedPreferences.getInt(aimTaylorAdsSpeedKey, 8).coerceIn(1, 99)
++		set(value) { sharedPreferences.edit().putInt(aimTaylorAdsSpeedKey, value.coerceIn(1, 99)).apply() }
++	val aimTaylorSpeedKey get() = resources.getString(R.string.preferences_aim_taylor_speed_key)
++	var aimTaylorSpeed
++		get() = sharedPreferences.getInt(aimTaylorSpeedKey, 15).coerceIn(1, 99)
++		set(value) { sharedPreferences.edit().putInt(aimTaylorSpeedKey, value.coerceIn(1, 99)).apply() }
++	val aimTaylorRadiusKey get() = resources.getString(R.string.preferences_aim_taylor_radius_key)
++	var aimTaylorRadius
++		get() = sharedPreferences.getInt(aimTaylorRadiusKey, 15).coerceIn(1, 99)
++		set(value) { sharedPreferences.edit().putInt(aimTaylorRadiusKey, value.coerceIn(1, 99)).apply() }
++	val aimTaylorBoostFireEnabledKey get() = resources.getString(R.string.preferences_aim_taylor_boost_fire_enabled_key)
++	var aimTaylorBoostFireEnabled
++		get() = sharedPreferences.getBoolean(aimTaylorBoostFireEnabledKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(aimTaylorBoostFireEnabledKey, value).apply() }
++	val aimTaylorBoostInvertKey get() = resources.getString(R.string.preferences_aim_taylor_boost_invert_key)
++	var aimTaylorBoostInvert
++		get() = sharedPreferences.getBoolean(aimTaylorBoostInvertKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(aimTaylorBoostInvertKey, value).apply() }
++	val aimTaylorBoostStrengthKey get() = resources.getString(R.string.preferences_aim_taylor_boost_strength_key)
++	var aimTaylorBoostStrength
++		get() = sharedPreferences.getInt(aimTaylorBoostStrengthKey, 5).coerceIn(1, 99)
++		set(value) { sharedPreferences.edit().putInt(aimTaylorBoostStrengthKey, value.coerceIn(1, 99)).apply() }
++	val aimTaylorBoostSpeedKey get() = resources.getString(R.string.preferences_aim_taylor_boost_speed_key)
++	var aimTaylorBoostSpeed
++		get() = sharedPreferences.getInt(aimTaylorBoostSpeedKey, 5).coerceIn(1, 99)
++		set(value) { sharedPreferences.edit().putInt(aimTaylorBoostSpeedKey, value.coerceIn(1, 99)).apply() }
++	val aimTaylorTrackingEnabledKey get() = resources.getString(R.string.preferences_aim_taylor_tracking_enabled_key)
++	var aimTaylorTrackingEnabled
++		get() = sharedPreferences.getBoolean(aimTaylorTrackingEnabledKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(aimTaylorTrackingEnabledKey, value).apply() }
++	val aimTaylorTrackingSizeKey get() = resources.getString(R.string.preferences_aim_taylor_tracking_size_key)
++	var aimTaylorTrackingSize
++		get() = sharedPreferences.getInt(aimTaylorTrackingSizeKey, 2).coerceIn(1, 99)
++		set(value) { sharedPreferences.edit().putInt(aimTaylorTrackingSizeKey, value.coerceIn(1, 99)).apply() }
++	val aimTaylorTrackingSpeedKey get() = resources.getString(R.string.preferences_aim_taylor_tracking_speed_key)
++	var aimTaylorTrackingSpeed
++		get() = sharedPreferences.getInt(aimTaylorTrackingSpeedKey, 2).coerceIn(1, 99)
++		set(value) { sharedPreferences.edit().putInt(aimTaylorTrackingSpeedKey, value.coerceIn(1, 99)).apply() }
++	val aimTaylorActivationKey get() = resources.getString(R.string.preferences_aim_taylor_activation_key)
++	var aimTaylorActivation
++		get() = sharedPreferences.getString(aimTaylorActivationKey, "ads_or_fire") ?: "ads_or_fire"
++		set(value) { sharedPreferences.edit().putString(aimTaylorActivationKey, value).apply() }
++	val aimBattsEnabledKey get() = resources.getString(R.string.preferences_aim_batts_enabled_key)
++	var aimBattsEnabled
++		get() = sharedPreferences.getBoolean(aimBattsEnabledKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(aimBattsEnabledKey, value).apply() }
++	val aimBattsSizeKey get() = resources.getString(R.string.preferences_aim_batts_size_key)
++	var aimBattsSize
++		get() = sharedPreferences.getInt(aimBattsSizeKey, 10).coerceIn(1, 99)
++		set(value) { sharedPreferences.edit().putInt(aimBattsSizeKey, value.coerceIn(1, 99)).apply() }
++	val aimBattsTimeKey get() = resources.getString(R.string.preferences_aim_batts_time_key)
++	var aimBattsTime
++		get() = sharedPreferences.getInt(aimBattsTimeKey, 20).coerceIn(1, 99)
++		set(value) { sharedPreferences.edit().putInt(aimBattsTimeKey, value.coerceIn(1, 99)).apply() }
++	val aimBattsActivationKey get() = resources.getString(R.string.preferences_aim_batts_activation_key)
++	var aimBattsActivation
++		get() = sharedPreferences.getString(aimBattsActivationKey, "ads_or_fire") ?: "ads_or_fire"
++		set(value) { sharedPreferences.edit().putString(aimBattsActivationKey, value).apply() }
++	val aimStrafeEnabledKey get() = resources.getString(R.string.preferences_aim_strafe_enabled_key)
++	var aimStrafeEnabled
++		get() = sharedPreferences.getBoolean(aimStrafeEnabledKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(aimStrafeEnabledKey, value).apply() }
++	val aimStrafeActiveTimeKey get() = resources.getString(R.string.preferences_aim_strafe_active_time_key)
++	var aimStrafeActiveTime
++		get() = sharedPreferences.getInt(aimStrafeActiveTimeKey, 300).coerceIn(1, 2000)
++		set(value) { sharedPreferences.edit().putInt(aimStrafeActiveTimeKey, value.coerceIn(1, 2000)).apply() }
++	val aimStrafeStrengthKey get() = resources.getString(R.string.preferences_aim_strafe_strength_key)
++	var aimStrafeStrength
++		get() = sharedPreferences.getInt(aimStrafeStrengthKey, 50).coerceIn(1, 99)
++		set(value) { sharedPreferences.edit().putInt(aimStrafeStrengthKey, value.coerceIn(1, 99)).apply() }
++	val aimHeadshotEnabledKey get() = resources.getString(R.string.preferences_aim_headshot_enabled_key)
++	var aimHeadshotEnabled
++		get() = sharedPreferences.getBoolean(aimHeadshotEnabledKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(aimHeadshotEnabledKey, value).apply() }
++	val aimHeadshotStrengthKey get() = resources.getString(R.string.preferences_aim_headshot_strength_key)
++	var aimHeadshotStrength
++		get() = sharedPreferences.getInt(aimHeadshotStrengthKey, 20).coerceIn(1, 99)
++		set(value) { sharedPreferences.edit().putInt(aimHeadshotStrengthKey, value.coerceIn(1, 99)).apply() }
++	val aimHeadshotHoldTimeKey get() = resources.getString(R.string.preferences_aim_headshot_hold_time_key)
++	var aimHeadshotHoldTime
++		get() = sharedPreferences.getInt(aimHeadshotHoldTimeKey, 800).coerceIn(1, 2000)
++		set(value) { sharedPreferences.edit().putInt(aimHeadshotHoldTimeKey, value.coerceIn(1, 2000)).apply() }
++	val aimAutoAimEnabledKey get() = resources.getString(R.string.preferences_aim_auto_aim_enabled_key)
++	var aimAutoAimEnabled
++		get() = sharedPreferences.getBoolean(aimAutoAimEnabledKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(aimAutoAimEnabledKey, value).apply() }
++
++	fun aimRecoilSettings() = com.metallic.chiaki.session.AimRecoilSettings(
++		standardArEnabled = aimStandardArEnabled,
++		standardArVertical = aimStandardArVertical,
++		standardArHorizontal = aimStandardArHorizontal,
++		standardArActivation = aimStandardArActivation,
++		standardArMode = aimStandardArMode,
++		stepArEnabled = aimStepArEnabled,
++		stepArVerticalStart = aimStepArVerticalStart,
++		stepArVerticalMid = aimStepArVerticalMid,
++		stepArVerticalEnd = aimStepArVerticalEnd,
++		stepArVerticalTime = aimStepArVerticalTime,
++		stepArHorizontalStart = aimStepArHorizontalStart,
++		stepArHorizontalMid = aimStepArHorizontalMid,
++		stepArHorizontalEnd = aimStepArHorizontalEnd,
++		stepArHorizontalTime = aimStepArHorizontalTime,
++		stepArActivation = aimStepArActivation,
++		stepArMode = aimStepArMode,
++		recoilOnFlyEnabled = aimRecoilOnFlyEnabled,
++		taylorEnabled = aimTaylorEnabled,
++		taylorVersion = aimTaylorVersion,
++		taylorType = aimTaylorType,
++		taylorShape = aimTaylorShape,
++		taylorShapeDirection = aimTaylorShapeDirection,
++		taylorAdsSpeed = aimTaylorAdsSpeed,
++		taylorSpeed = aimTaylorSpeed,
++		taylorRadius = aimTaylorRadius,
++		taylorBoostFireEnabled = aimTaylorBoostFireEnabled,
++		taylorBoostInvert = aimTaylorBoostInvert,
++		taylorBoostStrength = aimTaylorBoostStrength,
++		taylorBoostSpeed = aimTaylorBoostSpeed,
++		taylorTrackingEnabled = aimTaylorTrackingEnabled,
++		taylorTrackingSize = aimTaylorTrackingSize,
++		taylorTrackingSpeed = aimTaylorTrackingSpeed,
++		taylorActivation = aimTaylorActivation,
++		battsEnabled = aimBattsEnabled,
++		battsSize = aimBattsSize,
++		battsTime = aimBattsTime,
++		battsActivation = aimBattsActivation,
++		strafeEnabled = aimStrafeEnabled,
++		strafeActiveTime = aimStrafeActiveTime,
++		strafeStrength = aimStrafeStrength,
++		headshotEnabled = aimHeadshotEnabled,
++		headshotStrength = aimHeadshotStrength,
++		headshotHoldTime = aimHeadshotHoldTime,
++		autoAimEnabled = aimAutoAimEnabled
+ 	)
+ 
+ 	// Controller-only adaptor: the stream profile is FORCED, not
+--- /dev/null
++++ b/android/app/src/main/java/com/metallic/chiaki/session/AimRecoilMods.kt
+@@ -0,0 +1,600 @@
++// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
++
++package com.metallic.chiaki.session
++
++import kotlin.math.abs
++import kotlin.math.cos
++import kotlin.math.roundToInt
++import kotlin.math.sin
++
++/**
++ * Adaptor controller mod: aim assist + anti-recoil (patch 04).
++ *
++ * Behaviour adapted from ScottishTryHard v4.0 by Taylordrift21
++ * (free script Ashton supplied); reimplemented in our own
++ * Kotlin, no GPC code copied. Only the aim-assist and
++ * anti-recoil mods Ashton asked for — no fire/misc mods,
++ * profiles, menu, layouts or handgun/drive mode.
++ *
++ * Rotational aim assist = small circular/oval micro-movement
++ * added to the right stick while aiming/firing, which keeps
++ * the game's own rotational aim assist engaged. It is NOT
++ * AI/target detection (the adaptor throws video away).
++ * Offline/story only, same rule as rapid fire.
++ *
++ * Scale conversion: the script works in -100..100 stick
++ * units on a 10 ms VM loop. Chiaki ControllerState sticks are
++ * Short (-32768..32767); we convert percent -> Short by
++ * *327.67 and advance angles by (dtMs/10) * speed so the
++ * script's per-loop speeds keep their meaning on our 8 ms
++ * tick / event-driven input. Ashton reports no felt input
++ * delay through the adaptor chain, so defaults are the
++ * script's defaults as-is, not pre-dampened for latency.
++ *
++ * Stick composition order (also README + Settings):
++ *   physical stick -> Taylor/Batts micro-movement ->
++ *   strafe (left stick) -> headshot offset -> anti-recoil
++ *   offset (standard OR step) -> clamp.
++ * Script offset() semantics are kept for AR/Batts/strafe/
++ * headshot: offset scales by remaining headroom,
++ *   out = current + value * (100 - |current|) / 100,
++ * so a hard user push is fought less, never overridden.
++ * Taylor adds its curve point directly (script V2/V3/V5
++ * behaviour), clamped.
++ */
++data class AimRecoilSettings(
++	// Standard anti-recoil. Script defaults: strengths 0
++	// (set per gun), activation Ads&Fire, mode Legacy.
++	val standardArEnabled: Boolean = false,
++	val standardArVertical: Int = 0,
++	val standardArHorizontal: Int = 0,
++	val standardArActivation: String = ACT_ADS_FIRE,
++	val standardArMode: String = AR_LEGACY,
++	// Advanced step anti-recoil: start/mid/end strengths over
++	// three equal time phases. Script defaults: strengths 0,
++	// times read as 0 (broken); we default 10 = 1.0 s total
++	// (script phase time = time*100/3 ms, total time*100 ms).
++	val stepArEnabled: Boolean = false,
++	val stepArVerticalStart: Int = 0,
++	val stepArVerticalMid: Int = 0,
++	val stepArVerticalEnd: Int = 0,
++	val stepArVerticalTime: Int = 10,
++	val stepArHorizontalStart: Int = 0,
++	val stepArHorizontalMid: Int = 0,
++	val stepArHorizontalEnd: Int = 0,
++	val stepArHorizontalTime: Int = 10,
++	val stepArActivation: String = ACT_ADS_FIRE,
++	val stepArMode: String = STEP_STANDARD,
++	// Recoil on the fly: ADS + D-pad Up/Down adjusts standard
++	// AR vertical by 2 (script step), saved immediately.
++	val recoilOnFlyEnabled: Boolean = false,
++	// Taylor Assist. Defaults from the script's "Default"
++	// preset row (type was 0=disabled there; we default Polar
++	// so turning the toggle on does something): shape
++	// Circular, ADS speed 8, speed 15, radius 15, boost
++	// strength/speed 5, tracking size/speed 2.
++	val taylorEnabled: Boolean = false,
++	val taylorVersion: String = TAYLOR_V5,
++	val taylorType: String = TYPE_POLAR,
++	val taylorShape: String = "0",
++	val taylorShapeDirection: Boolean = false,
++	val taylorAdsSpeed: Int = 8,
++	val taylorSpeed: Int = 15,
++	val taylorRadius: Int = 15,
++	val taylorBoostFireEnabled: Boolean = false,
++	val taylorBoostInvert: Boolean = false,
++	val taylorBoostStrength: Int = 5,
++	val taylorBoostSpeed: Int = 5,
++	val taylorTrackingEnabled: Boolean = false,
++	val taylorTrackingSize: Int = 2,
++	val taylorTrackingSpeed: Int = 2,
++	val taylorActivation: String = ACT_ADS_OR_FIRE,
++	// Batts Assist (sticky): script Default row size 10,
++	// time 20 ms per step of the 4-step square.
++	val battsEnabled: Boolean = false,
++	val battsSize: Int = 10,
++	val battsTime: Int = 20,
++	val battsActivation: String = ACT_ADS_OR_FIRE,
++	// Strafe Assist: script defaults active 300 ms, size 50.
++	val strafeEnabled: Boolean = false,
++	val strafeActiveTime: Int = 300,
++	val strafeStrength: Int = 50,
++	// Headshot Assist: script defaults strength 20, hold 800.
++	val headshotEnabled: Boolean = false,
++	val headshotStrength: Int = 20,
++	val headshotHoldTime: Int = 800,
++	// Auto Aim in the script is simply: while firing, force
++	// ADS on (and it also satisfies AR/AA activation gates).
++	val autoAimEnabled: Boolean = false
++)
++{
++	val anyEnabled: Boolean get() =
++		standardArEnabled || stepArEnabled || recoilOnFlyEnabled ||
++			taylorEnabled || battsEnabled || strafeEnabled ||
++			headshotEnabled || autoAimEnabled
++
++	fun activeSummary(): String
++	{
++		if(!anyEnabled)
++			return ""
++		val parts = mutableListOf<String>()
++		if(standardArEnabled)
++			parts.add("AR V$standardArVertical H$standardArHorizontal")
++		if(stepArEnabled)
++			parts.add("Step AR")
++		if(recoilOnFlyEnabled)
++			parts.add("Recoil on fly")
++		if(taylorEnabled)
++			parts.add("Taylor AA r$taylorRadius")
++		if(battsEnabled)
++			parts.add("Batts AA")
++		if(strafeEnabled)
++			parts.add("Strafe AA")
++		if(headshotEnabled)
++			parts.add("Headshot AA")
++		if(autoAimEnabled)
++			parts.add("Auto aim (ADS on fire)")
++		return parts.joinToString(", ")
++	}
++
++	companion object
++	{
++		const val ACT_ADS_FIRE = "ads_fire"
++		const val ACT_FIRE_ONLY = "fire_only"
++		const val ACT_BOTH = "both"
++		const val ACT_ADS_OR_FIRE = "ads_or_fire"
++		const val AR_LEGACY = "legacy"
++		const val AR_RUMBLE = "rumble"
++		const val STEP_STANDARD = "standard"
++		const val STEP_RUMBLE = "rumble"
++		const val STEP_HYBRID = "hybrid"
++		const val TAYLOR_V4 = "v4"
++		const val TAYLOR_V5 = "v5"
++		const val TAYLOR_V5_BOOST = "v5_boost"
++		const val TAYLOR_V6 = "v6"
++		const val TAYLOR_V6_PLUS = "v6_plus"
++		const val TYPE_POLAR = "polar"
++		const val TYPE_LINEAR = "linear"
++		const val TYPE_MIXED = "mixed"
++	}
++}
++
++class AimRecoilEngine(var settings: AimRecoilSettings)
++{
++	// Latest PS5 rumble level 0..100 (script get_rumble scale),
++	// fed from session rumble events. Used by rumble AR modes
++	// and Taylor boost, exactly where the script reads it.
++	@Volatile var rumblePercent = 0
++
++	private var lastProcessMs = -1L
++	private var angle = 0f
++	private var trackingAngle = 0f
++	private var fireStartMs = -1L
++	private var adsStartMs = -1L
++	private var battsStartMs = -1L
++	private var helixPosition = 0
++	private var helixInc = 0
++	private var spiralInner = 0f
++	private var spiralOuter = 0f
++	private var spiralInnerUp = false
++	private var spiralOuterUp = false
++	private var spiralTick = 0
++	private var tartanFlip = false
++
++	fun reset()
++	{
++		lastProcessMs = -1L
++		angle = 0f
++		trackingAngle = 0f
++		fireStartMs = -1L
++		adsStartMs = -1L
++		battsStartMs = -1L
++		helixPosition = 0
++		helixInc = 0
++		spiralInner = 0f
++		spiralOuter = 0f
++		spiralInnerUp = false
++		spiralOuterUp = false
++		spiralTick = 0
++		tartanFlip = false
++		rumblePercent = 0
++	}
++
++	/** True while animation must keep resending state even if
++	 *  the physical controller sends no new events. */
++	fun needsTick(adsHeld: Boolean, fireHeld: Boolean): Boolean
++	{
++		if(!settings.anyEnabled)
++			return false
++		return adsHeld || fireHeld
++	}
++
++	private fun gate(activation: String, ads: Boolean, fire: Boolean): Boolean =
++		when(activation)
++		{
++			AimRecoilSettings.ACT_ADS_FIRE -> ads && fire
++			AimRecoilSettings.ACT_FIRE_ONLY -> fire && !ads
++			AimRecoilSettings.ACT_BOTH -> fire
++			AimRecoilSettings.ACT_ADS_OR_FIRE -> ads || fire
++			else -> ads && fire
++		}
++
++	// Script offset(): headroom-scaled addition, clamped.
++	private fun offset(currentPercent: Float, valuePercent: Float): Float =
++		(currentPercent + valuePercent * (100f - abs(currentPercent)) / 100f)
++			.coerceIn(-100f, 100f)
++
++	private fun toPercent(value: Short): Float = value.toFloat() * 100f / 32767f
++	private fun toShort(percent: Float): Short =
++		(percent.coerceIn(-100f, 100f) * 327.67f).roundToInt()
++			.coerceIn(-32768, 32767).toShort()
++
++	/**
++	 * Returns shaped (leftX, leftY, rightX, rightY).
++	 * ads/fire are physical trigger gates (raw pull >= 10%).
++	 */
++	fun process(
++		leftX: Short, leftY: Short, rightX: Short, rightY: Short,
++		adsHeld: Boolean, fireHeld: Boolean, nowMs: Long
++	): IntArray
++	{
++		if(!settings.anyEnabled)
++		{
++			resetTimersOnly()
++			return intArrayOf(leftX.toInt(), leftY.toInt(), rightX.toInt(), rightY.toInt())
++		}
++		val dtMs = if(lastProcessMs < 0) 10L else (nowMs - lastProcessMs).coerceIn(0L, 100L)
++		lastProcessMs = nowMs
++		val loops = dtMs.toFloat() / 10f
++
++		if(fireHeld && fireStartMs < 0)
++			fireStartMs = nowMs
++		if(!fireHeld)
++			fireStartMs = -1L
++		if(adsHeld && adsStartMs < 0)
++			adsStartMs = nowMs
++		if(!adsHeld)
++		{
++			adsStartMs = -1L
++			angle = 0f
++		}
++		val fireHeldMs = if(fireStartMs < 0) 0L else nowMs - fireStartMs
++		// Auto Aim also satisfies AR/AA gates while firing
++		// (script: `|| AutoAim && get_ival(Fire)` everywhere).
++		val effectiveAds = adsHeld || (settings.autoAimEnabled && fireHeld)
++
++		var lx = toPercent(leftX)
++		var ly = toPercent(leftY)
++		var rx = toPercent(rightX)
++		var ry = toPercent(rightY)
++		val physicalRx = rx
++		val physicalRy = ry
++
++		// --- Taylor Assist micro-movement (right stick) ---
++		if(settings.taylorEnabled && gate(settings.taylorActivation, effectiveAds, fireHeld))
++		{
++			val point = taylorPoint(physicalRx, physicalRy, fireHeld, loops, fireHeldMs)
++			rx = (rx + point.first).coerceIn(-100f, 100f)
++			ry = (ry + point.second).coerceIn(-100f, 100f)
++		}
++
++		// --- Batts Assist sticky square (right + left X) ---
++		if(settings.battsEnabled && gate(settings.battsActivation, effectiveAds, fireHeld))
++		{
++			if(battsStartMs < 0)
++				battsStartMs = nowMs
++			val stepMs = settings.battsTime.coerceIn(1, 99).toLong()
++			val step = (((nowMs - battsStartMs) / stepMs) % 4).toInt()
++			val size = settings.battsSize.coerceIn(1, 99).toFloat()
++			// Script combo stickyAim, 4 steps of AimAssistTime:
++			// +RY, +RX+LX, -RY, -RX-LX (offset semantics).
++			when(step)
++			{
++				0 -> ry = offset(ry, size)
++				1 -> { rx = offset(rx, size); lx = offset(lx, size) }
++				2 -> ry = offset(ry, -size)
++				else -> { rx = offset(rx, -size); lx = offset(lx, -size) }
++			}
++		}
++		else
++			battsStartMs = -1L
++
++		// --- Strafe Assist (left stick wiggle, early fire) ---
++		if(settings.strafeEnabled && fireHeld &&
++			fireHeldMs < settings.strafeActiveTime.coerceIn(1, 2000))
++		{
++			// Script combo StrafeAA alternates LX offset every
++			// wait(SpeedAngle)+20 ms; SpeedAngle is a Taylor
++			// internal (0 when Taylor is off), so the faithful
++			// base cadence is 20 ms per side.
++			val size = settings.strafeStrength.coerceIn(1, 99).toFloat()
++			val phase = (fireHeldMs / 20L) % 2L
++			lx = offset(lx, if(phase == 0L) size else -size)
++		}
++
++		// --- Headshot Assist (upward offset, early fire) ---
++		if(settings.headshotEnabled && fireHeld &&
++			fireHeldMs < settings.headshotHoldTime.coerceIn(1, 2000))
++		{
++			ry = offset(ry, -settings.headshotStrength.coerceIn(1, 99).toFloat())
++		}
++
++		// --- Anti-recoil (standard, then step; both may run
++		// if both toggles are on, as in the script) ---
++		if(settings.standardArEnabled &&
++			gate(settings.standardArActivation, effectiveAds, fireHeld))
++		{
++			var vertical = settings.standardArVertical.coerceIn(-99, 99).toFloat()
++			if(settings.standardArMode == AimRecoilSettings.AR_RUMBLE &&
++				rumblePercent in 11..89)
++				vertical += rumblePercent / 2f
++			ry = offset(ry, vertical)
++			rx = offset(rx, settings.standardArHorizontal.coerceIn(-99, 99).toFloat())
++		}
++		if(settings.stepArEnabled &&
++			gate(settings.stepArActivation, effectiveAds, fireHeld))
++		{
++			val vPhase = stepPhase(fireHeldMs, settings.stepArVerticalTime)
++			val hPhase = stepPhase(fireHeldMs, settings.stepArHorizontalTime)
++			var vStart = settings.stepArVerticalStart.toFloat()
++			var vMid = settings.stepArVerticalMid.toFloat()
++			var vEnd = settings.stepArVerticalEnd.toFloat()
++			when(settings.stepArMode)
++			{
++				AimRecoilSettings.STEP_RUMBLE ->
++					if(rumblePercent in 11..89)
++					{
++						vStart += rumblePercent / 2f
++						vMid += rumblePercent / 2f
++						vEnd += rumblePercent / 2f
++					}
++				AimRecoilSettings.STEP_HYBRID ->
++					if(rumblePercent in 11..89)
++						vStart += rumblePercent / 2f
++			}
++			ry = offset(ry, when(vPhase) { 0 -> vStart; 1 -> vMid; else -> vEnd }
++				.coerceIn(-99f, 99f))
++			rx = offset(rx, when(hPhase)
++			{
++				0 -> settings.stepArHorizontalStart.toFloat()
++				1 -> settings.stepArHorizontalMid.toFloat()
++				else -> settings.stepArHorizontalEnd.toFloat()
++			}.coerceIn(-99f, 99f))
++		}
++
++		return intArrayOf(
++			toShort(lx).toInt(), toShort(ly).toInt(),
++			toShort(rx).toInt(), toShort(ry).toInt())
++	}
++
++	private fun resetTimersOnly()
++	{
++		fireStartMs = -1L
++		adsStartMs = -1L
++		battsStartMs = -1L
++		angle = 0f
++		lastProcessMs = -1L
++	}
++
++	// Script: phase length = time*100/3 ms, three phases,
++	// then End holds for as long as firing continues.
++	private fun stepPhase(fireHeldMs: Long, time: Int): Int
++	{
++		val phaseMs = (time.coerceIn(1, 99) * 100L) / 3L
++		return when
++		{
++			fireHeldMs < phaseMs -> 0
++			fireHeldMs < phaseMs * 2 -> 1
++			else -> 2
++		}
++	}
++
++	// Taylor curve point (x, y) in stick percent.
++	private fun taylorPoint(
++		physicalRx: Float, physicalRy: Float,
++		fireHeld: Boolean, loops: Float, fireHeldMs: Long
++	): Pair<Float, Float>
++	{
++		val s = settings
++		// Angle advance: ADS speed while stick near centre
++		// (<10% both axes, script check), else Speed. Boost
++		// adds BoostSpeed while firing.
++		var advance = if(abs(physicalRx) < 10f && abs(physicalRy) < 10f)
++			s.taylorAdsSpeed.coerceIn(1, 99).toFloat()
++		else
++			s.taylorSpeed.coerceIn(1, 99).toFloat()
++		if(s.taylorBoostFireEnabled && fireHeld)
++			advance += s.taylorBoostSpeed.coerceIn(1, 99).toFloat()
++		angle = (angle + advance * loops) % 360f
++		trackingAngle = (trackingAngle +
++			s.taylorTrackingSpeed.coerceIn(1, 99).toFloat() * loops) % 360f
++
++		// Radius, with boost-on-fire adjustment (script: when
++		// firing, radius becomes boost-based; invert flips the
++		// sign/direction of the boost term; rumble magnitude
++		// feeds BoostedAimAssist = BoostStr + rumble/6).
++		var radius = s.taylorRadius.coerceIn(1, 99).toFloat()
++		if(s.taylorBoostFireEnabled && fireHeld)
++		{
++			val boostStr = s.taylorBoostStrength.coerceIn(1, 99).toFloat()
++			radius = if(rumblePercent in 11..89)
++			{
++				val boosted = boostStr + rumblePercent / 6f
++				if(s.taylorBoostInvert) -boosted / 2f else boosted
++			}
++			else if(s.taylorBoostInvert)
++				radius - boostStr
++			else
++				radius + boostStr
++		}
++
++		// Version phases (script ToggleTaylorAssist 1..5):
++		// V4 polar-offset first 1000 ms of fire, then direct;
++		// V6 direct first, polar after 1200 ms. Polar offset
++		// here = headroom-scaled point; direct = raw point.
++		// V5/V5+Boost are direct throughout (boost handled
++		// above); V6++ adds the script's extra rtime advance.
++		var effectiveAngle = angle
++		if(s.taylorVersion == AimRecoilSettings.TAYLOR_V6_PLUS)
++			effectiveAngle = (angle + fireHeldMs % 360L).toFloat() % 360f
++		val point = shapePoint(effectiveAngle, radius, physicalRx)
++		val polarPhase = when(s.taylorVersion)
++		{
++			AimRecoilSettings.TAYLOR_V4 -> fireHeldMs <= 1000L
++			AimRecoilSettings.TAYLOR_V6,
++			AimRecoilSettings.TAYLOR_V6_PLUS -> fireHeldMs > 1200L
++			else -> false
++		}
++		return if(polarPhase)
++			Pair(
++				point.first * (100f - abs(physicalRx)) / 100f,
++				point.second * (100f - abs(physicalRy)) / 100f)
++		else
++			point
++	}
++
++	// Shape table from the script (id: cosPhase, sinPhase,
++	// xDivisor, yDivisor, kind). Kind 0 oval family, 1 spiral,
++	// 2 helix, 3 tartan (alternating phase swap). A divisor
++	// of 0 in the script (KITT y, Vertical Flare x) means that
++	// axis is flat — kept as 0 here instead of dividing by 0.
++	private fun shapePoint(angleDeg: Float, radius: Float, physicalRx: Float): Pair<Float, Float>
++	{
++		val s = settings
++		val shape = s.taylorShape.toIntOrNull()?.coerceIn(0, 12) ?: 0
++		val info = SHAPES[shape]
++		var trackerX = 0f
++		var trackerY = 0f
++		if(s.taylorTrackingEnabled)
++		{
++			val size = s.taylorTrackingSize.coerceIn(1, 99).toFloat()
++			trackerX = size * waveSin(trackingAngle) / 100f
++			trackerY = size * waveCos(trackingAngle) / 100f
++		}
++		val direction = s.taylorShapeDirection && physicalRx > 0f
++		return when(info[5])
++		{
++			2 -> // Helix: square-wave walk, script Helix()
++			{
++				helixInc = (helixInc + 10) % 100
++				val inc = helixInc.toFloat()
++				val p = when(helixPosition)
++				{
++					0 -> Pair(inc, 100f - inc)
++					1 -> Pair(100f - inc, -inc)
++					2 -> Pair(-inc, -100f + inc)
++					else -> Pair(-100f + inc, inc)
++				}
++				helixPosition = (helixPosition + 1) % 4
++				Pair(radius * p.second / 100f + trackerX,
++					radius * p.first / 100f + trackerY)
++			}
++			1 -> // Spiral: inner/outer radius breathe rad/2..rad
++			{
++				if(spiralInner == 0f && spiralOuter == 0f)
++				{
++					spiralInner = abs(radius) / 2f
++					spiralOuter = abs(radius)
++				}
++				if(++spiralTick % 4 == 0)
++				{
++					spiralInner = breathe(spiralInner, abs(radius),
++						spiralInnerUp) { spiralInnerUp = it }
++					spiralOuter = breathe(spiralOuter, abs(radius),
++						spiralOuterUp) { spiralOuterUp = it }
++				}
++				val x = waveCos(info[1] + angleDeg) * spiralInner / 100f
++				val y = waveSin(info[2] + angleDeg) * spiralOuter / 100f
++				if(direction) Pair(y + trackerX, x + trackerY)
++				else Pair(x + trackerX, y + trackerY)
++			}
++			else ->
++			{
++				var cosPhase = info[1].toFloat()
++				var sinPhase = info[2].toFloat()
++				if(info[5] == 3)
++				{
++					// Tartan: phases swap every loop.
++					if(tartanFlip)
++					{
++						val t = cosPhase; cosPhase = sinPhase; sinPhase = t
++					}
++					tartanFlip = !tartanFlip
++				}
++				val x = if(info[3] == 0) 0f
++					else waveCos(cosPhase + angleDeg) * radius / info[3] / 100f
++				val y = if(info[4] == 0) 0f
++					else waveSin(sinPhase + angleDeg) * radius / info[4] / 100f
++				if(direction) Pair(y + trackerX, x + trackerY)
++				else Pair(x + trackerX, y + trackerY)
++			}
++		}
++	}
++
++	private fun breathe(value: Float, radius: Float, up: Boolean, setUp: (Boolean) -> Unit): Float
++	{
++		var v = value
++		if(!up)
++		{
++			v -= 1f
++			if(v < radius / 2f) setUp(true)
++		}
++		else
++		{
++			v += 1f
++			if(v > radius) setUp(false)
++		}
++		return v
++	}
++
++	// Waveforms by AA type. Script uses 360-entry lookup
++	// tables: Polar = true sine, Linear = triangle-ish ramp,
++	// Mixed = polar sin + linear cos. We compute the same
++	// shapes analytically (values -100..100).
++	private fun waveSin(angleDeg: Float): Float =
++		when(settings.taylorType)
++		{
++			AimRecoilSettings.TYPE_LINEAR -> triangle(angleDeg)
++			else -> (sin(Math.toRadians(angleDeg.toDouble())) * 100.0).toFloat()
++		}
++
++	private fun waveCos(angleDeg: Float): Float =
++		when(settings.taylorType)
++		{
++			AimRecoilSettings.TYPE_POLAR ->
++				(cos(Math.toRadians(angleDeg.toDouble())) * 100.0).toFloat()
++			else -> triangle(angleDeg + 90f)
++		}
++
++	private fun triangle(angleDeg: Float): Float
++	{
++		var a = angleDeg % 360f
++		if(a < 0) a += 360f
++		return when
++		{
++			a < 90f -> a / 90f * 100f
++			a < 270f -> 100f - (a - 90f) / 90f * 200f
++			else -> -100f + (a - 270f) / 90f * 100f
++		}
++	}
++
++	companion object
++	{
++		// id, cosPhase, sinPhase, xDivisor, yDivisor, kind
++		val SHAPES = arrayOf(
++			intArrayOf(0, 0, 0, 1, 1, 0),       // Circular
++			intArrayOf(1, 0, 0, 2, 1, 0),       // Tall Oval
++			intArrayOf(2, 0, 0, 1, 2, 0),       // Wide Oval
++			intArrayOf(3, 0, 0, 2, 1, 1),       // Spiral Oval
++			intArrayOf(4, 0, 0, 2, 1, 1),       // Spiral
++			intArrayOf(5, 0, 0, 1, 1, 2),       // Helix
++			intArrayOf(6, 0, 0, 1, 0, 0),       // KITT (x only)
++			intArrayOf(7, 0, 0, 0, 1, 0),       // Vertical Flare
++			intArrayOf(8, 45, 135, 1, 1, 3),    // Tartan Army
++			intArrayOf(9, 180, 315, 1, 1, 0),   // Jupiter
++			intArrayOf(10, 135, 45, 1, 1, 0),   // Bishop
++			intArrayOf(11, 45, 135, 1, 1, 0),   // Blade
++			intArrayOf(12, 315, 180, 1, 1, 0)   // Oscilirate
++		)
++	}
++}
+--- a/android/app/src/main/java/com/metallic/chiaki/session/StreamInput.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/session/StreamInput.kt
+@@ -67,6 +67,21 @@
+ 	// on, hair/rapid off).
+ 	private val triggerEngine = TriggerModEngine(preferences.triggerSettings())
+ 
++	// Patch 04: aim assist + anti-recoil engine (behaviour
++	// adapted from ScottishTryHard v4.0 by Taylordrift21).
++	private val aimRecoilEngine = AimRecoilEngine(preferences.aimRecoilSettings())
++	private var lastRawL2 = 0
++	private var lastRawR2 = 0
++	private var prevButtons = 0U
++
++	// PS5 rumble level from session events, script scale
++	// 0..100 (max of left/right, UByte 0..255 converted).
++	fun setRumble(left: Int, right: Int)
++	{
++		aimRecoilEngine.rumblePercent =
++			(maxOf(left, right).coerceIn(0, 255) * 100) / 255
++	}
++
+ 	// Patch 03: stream-screen dropdown flipped a toggle (the
+ 	// preference is already written — same keys as Settings).
+ 	// Reload the snapshot and reset engine state so smoothing/
+@@ -76,11 +91,19 @@
+ 	{
+ 		triggerEngine.settings = preferences.triggerSettings()
+ 		triggerEngine.reset()
++		aimRecoilEngine.settings = preferences.aimRecoilSettings()
++		aimRecoilEngine.reset()
+ 		diag("TriggerMods toggles changed live: ${triggerEngine.settings.activeSummary()}")
++		diag("AimRecoilMods toggles changed live: ${aimRecoilEngine.settings.activeSummary()}")
+ 		controllerStateUpdated()
+ 	}
+ 
+-	val triggerModsSummary: String get() = triggerEngine.settings.activeSummary()
++	val triggerModsSummary: String get()
++	{
++		val aim = aimRecoilEngine.settings.activeSummary()
++		return if(aim.isEmpty()) triggerEngine.settings.activeSummary()
++			else triggerEngine.settings.activeSummary() + " | Aim/recoil: " + aim
++	}
+ 	val rawL2Percent: Int get() = TriggerSettings.percent(triggerEngine.rawL2)
+ 	val rawR2Percent: Int get() = TriggerSettings.percent(triggerEngine.rawR2)
+ 	val outL2Percent: Int get() = TriggerSettings.percent(triggerEngine.outL2)
+@@ -105,14 +128,19 @@
+ 		triggerTickScheduled = false
+ 		// Rapid-fire phase / release-smoothing settling must keep
+ 		// resending even when the physical controller is silent.
+-		if(triggerEngine.needsTick())
++		if(triggerEngine.needsTick() || aimRecoilEngine.needsTick(
++				TriggerSettings.percent(lastRawL2) >= 10,
++				TriggerSettings.percent(lastRawR2) >= 10))
+ 			controllerStateUpdated()
+ 	}
+ 	private val calibrationFinishRunnable = Runnable { finishTriggerCalibration() }
+ 
+ 	private fun scheduleTriggerTickIfNeeded()
+ 	{
+-		if(triggerTickScheduled || !triggerEngine.needsTick())
++		if(triggerTickScheduled || !(triggerEngine.needsTick() ||
++			aimRecoilEngine.needsTick(
++				TriggerSettings.percent(lastRawL2) >= 10,
++				TriggerSettings.percent(lastRawR2) >= 10)))
+ 			return
+ 		triggerTickScheduled = true
+ 		triggerHandler.postDelayed(triggerTickRunnable, 8)
+@@ -188,12 +216,50 @@
+ 		}
+ 		else
+ 		{
++			lastRawL2 = controllerState.l2State.toInt()
++			lastRawR2 = controllerState.r2State.toInt()
+ 			val shaped = triggerEngine.process(
+-				controllerState.l2State.toInt(),
+-				controllerState.r2State.toInt(),
+-				SystemClock.elapsedRealtime())
++				lastRawL2, lastRawR2, SystemClock.elapsedRealtime())
+ 			controllerState.l2State = shaped.first.toUByte()
+ 			controllerState.r2State = shaped.second.toUByte()
++			// Patch 04: aim assist + anti-recoil on sticks.
++			// Gates on raw trigger pulls (>=10%), same gate
++			// rapid fire uses. All toggles off = identity.
++			val adsHeld = TriggerSettings.percent(lastRawL2) >= 10
++			val fireHeld = TriggerSettings.percent(lastRawR2) >= 10
++			// Recoil on the fly: ADS + D-pad Up/Down adjusts
++			// standard AR vertical by 2 (script step), saved
++			// immediately; D-pad suppressed while doing it.
++			if(aimRecoilEngine.settings.recoilOnFlyEnabled && adsHeld)
++			{
++				val up = ControllerState.BUTTON_DPAD_UP
++				val down = ControllerState.BUTTON_DPAD_DOWN
++				val rawButtons = controllerState.buttons
++				val pressed = rawButtons and prevButtons.inv()
++				prevButtons = rawButtons
++				if(pressed and up != 0U || pressed and down != 0U)
++				{
++					val delta = if(pressed and up != 0U) 2 else -2
++					preferences.aimStandardArVertical =
++						(preferences.aimStandardArVertical + delta).coerceIn(-99, 99)
++					aimRecoilEngine.settings = preferences.aimRecoilSettings()
++					diag("AimRecoilMods recoil on fly: AR vertical=${preferences.aimStandardArVertical}")
++				}
++				controllerState.buttons = controllerState.buttons and (up or down).inv()
++			}
++			else
++				prevButtons = controllerState.buttons
++			val sticks = aimRecoilEngine.process(
++				controllerState.leftX, controllerState.leftY,
++				controllerState.rightX, controllerState.rightY,
++				adsHeld, fireHeld, SystemClock.elapsedRealtime())
++			controllerState.leftX = sticks[0].toShort()
++			controllerState.leftY = sticks[1].toShort()
++			controllerState.rightX = sticks[2].toShort()
++			controllerState.rightY = sticks[3].toShort()
++			// Auto Aim: firing forces ADS full (script).
++			if(aimRecoilEngine.settings.autoAimEnabled && fireHeld)
++				controllerState.l2State = UByte.MAX_VALUE
+ 		}
+ 		return controllerState or capturedTouchpadState
+ 	}
+@@ -425,6 +491,10 @@
+ 			lastMotionR2 = 0
+ 			cancelTriggerCalibration()
+ 			triggerEngine.reset()
++			aimRecoilEngine.reset()
++			lastRawL2 = 0
++			lastRawR2 = 0
++			prevButtons = 0U
+ 			clearCapturedTouchpad()
+ 			controllerStateUpdated()
+ 		}
+--- a/android/app/src/main/java/com/metallic/chiaki/settings/SettingsFragment.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/settings/SettingsFragment.kt
+@@ -34,6 +34,18 @@
+ 		preferences.triggerHairL2EnabledKey -> preferences.triggerHairL2Enabled
+ 		preferences.triggerHairR2EnabledKey -> preferences.triggerHairR2Enabled
+ 		preferences.triggerRapidFireEnabledKey -> preferences.triggerRapidFireEnabled
++		preferences.aimStandardArEnabledKey -> preferences.aimStandardArEnabled
++		preferences.aimStepArEnabledKey -> preferences.aimStepArEnabled
++		preferences.aimRecoilOnFlyEnabledKey -> preferences.aimRecoilOnFlyEnabled
++		preferences.aimTaylorEnabledKey -> preferences.aimTaylorEnabled
++		preferences.aimTaylorShapeDirectionKey -> preferences.aimTaylorShapeDirection
++		preferences.aimTaylorBoostFireEnabledKey -> preferences.aimTaylorBoostFireEnabled
++		preferences.aimTaylorBoostInvertKey -> preferences.aimTaylorBoostInvert
++		preferences.aimTaylorTrackingEnabledKey -> preferences.aimTaylorTrackingEnabled
++		preferences.aimBattsEnabledKey -> preferences.aimBattsEnabled
++		preferences.aimStrafeEnabledKey -> preferences.aimStrafeEnabled
++		preferences.aimHeadshotEnabledKey -> preferences.aimHeadshotEnabled
++		preferences.aimAutoAimEnabledKey -> preferences.aimAutoAimEnabled
+ 		else -> defValue
+ 	}
+ 
+@@ -50,6 +62,18 @@
+ 			preferences.triggerHairL2EnabledKey -> preferences.triggerHairL2Enabled = value
+ 			preferences.triggerHairR2EnabledKey -> preferences.triggerHairR2Enabled = value
+ 			preferences.triggerRapidFireEnabledKey -> preferences.triggerRapidFireEnabled = value
++			preferences.aimStandardArEnabledKey -> preferences.aimStandardArEnabled = value
++			preferences.aimStepArEnabledKey -> preferences.aimStepArEnabled = value
++			preferences.aimRecoilOnFlyEnabledKey -> preferences.aimRecoilOnFlyEnabled = value
++			preferences.aimTaylorEnabledKey -> preferences.aimTaylorEnabled = value
++			preferences.aimTaylorShapeDirectionKey -> preferences.aimTaylorShapeDirection = value
++			preferences.aimTaylorBoostFireEnabledKey -> preferences.aimTaylorBoostFireEnabled = value
++			preferences.aimTaylorBoostInvertKey -> preferences.aimTaylorBoostInvert = value
++			preferences.aimTaylorTrackingEnabledKey -> preferences.aimTaylorTrackingEnabled = value
++			preferences.aimBattsEnabledKey -> preferences.aimBattsEnabled = value
++			preferences.aimStrafeEnabledKey -> preferences.aimStrafeEnabled = value
++			preferences.aimHeadshotEnabledKey -> preferences.aimHeadshotEnabled = value
++			preferences.aimAutoAimEnabledKey -> preferences.aimAutoAimEnabled = value
+ 		}
+ 	}
+ 
+@@ -59,6 +83,29 @@
+ 		preferences.triggerReleaseSmoothingStrengthKey -> preferences.triggerReleaseSmoothingStrength
+ 		preferences.triggerHairThresholdPercentKey -> preferences.triggerHairThresholdPercent
+ 		preferences.triggerRapidFireRateKey -> preferences.triggerRapidFireRate
++		preferences.aimStandardArVerticalKey -> preferences.aimStandardArVertical
++		preferences.aimStandardArHorizontalKey -> preferences.aimStandardArHorizontal
++		preferences.aimStepArVerticalStartKey -> preferences.aimStepArVerticalStart
++		preferences.aimStepArVerticalMidKey -> preferences.aimStepArVerticalMid
++		preferences.aimStepArVerticalEndKey -> preferences.aimStepArVerticalEnd
++		preferences.aimStepArVerticalTimeKey -> preferences.aimStepArVerticalTime
++		preferences.aimStepArHorizontalStartKey -> preferences.aimStepArHorizontalStart
++		preferences.aimStepArHorizontalMidKey -> preferences.aimStepArHorizontalMid
++		preferences.aimStepArHorizontalEndKey -> preferences.aimStepArHorizontalEnd
++		preferences.aimStepArHorizontalTimeKey -> preferences.aimStepArHorizontalTime
++		preferences.aimTaylorAdsSpeedKey -> preferences.aimTaylorAdsSpeed
++		preferences.aimTaylorSpeedKey -> preferences.aimTaylorSpeed
++		preferences.aimTaylorRadiusKey -> preferences.aimTaylorRadius
++		preferences.aimTaylorBoostStrengthKey -> preferences.aimTaylorBoostStrength
++		preferences.aimTaylorBoostSpeedKey -> preferences.aimTaylorBoostSpeed
++		preferences.aimTaylorTrackingSizeKey -> preferences.aimTaylorTrackingSize
++		preferences.aimTaylorTrackingSpeedKey -> preferences.aimTaylorTrackingSpeed
++		preferences.aimBattsSizeKey -> preferences.aimBattsSize
++		preferences.aimBattsTimeKey -> preferences.aimBattsTime
++		preferences.aimStrafeActiveTimeKey -> preferences.aimStrafeActiveTime
++		preferences.aimStrafeStrengthKey -> preferences.aimStrafeStrength
++		preferences.aimHeadshotStrengthKey -> preferences.aimHeadshotStrength
++		preferences.aimHeadshotHoldTimeKey -> preferences.aimHeadshotHoldTime
+ 		else -> defValue
+ 	}
+ 
+@@ -70,6 +117,29 @@
+ 			preferences.triggerReleaseSmoothingStrengthKey -> preferences.triggerReleaseSmoothingStrength = value
+ 			preferences.triggerHairThresholdPercentKey -> preferences.triggerHairThresholdPercent = value
+ 			preferences.triggerRapidFireRateKey -> preferences.triggerRapidFireRate = value
++			preferences.aimStandardArVerticalKey -> preferences.aimStandardArVertical = value
++			preferences.aimStandardArHorizontalKey -> preferences.aimStandardArHorizontal = value
++			preferences.aimStepArVerticalStartKey -> preferences.aimStepArVerticalStart = value
++			preferences.aimStepArVerticalMidKey -> preferences.aimStepArVerticalMid = value
++			preferences.aimStepArVerticalEndKey -> preferences.aimStepArVerticalEnd = value
++			preferences.aimStepArVerticalTimeKey -> preferences.aimStepArVerticalTime = value
++			preferences.aimStepArHorizontalStartKey -> preferences.aimStepArHorizontalStart = value
++			preferences.aimStepArHorizontalMidKey -> preferences.aimStepArHorizontalMid = value
++			preferences.aimStepArHorizontalEndKey -> preferences.aimStepArHorizontalEnd = value
++			preferences.aimStepArHorizontalTimeKey -> preferences.aimStepArHorizontalTime = value
++			preferences.aimTaylorAdsSpeedKey -> preferences.aimTaylorAdsSpeed = value
++			preferences.aimTaylorSpeedKey -> preferences.aimTaylorSpeed = value
++			preferences.aimTaylorRadiusKey -> preferences.aimTaylorRadius = value
++			preferences.aimTaylorBoostStrengthKey -> preferences.aimTaylorBoostStrength = value
++			preferences.aimTaylorBoostSpeedKey -> preferences.aimTaylorBoostSpeed = value
++			preferences.aimTaylorTrackingSizeKey -> preferences.aimTaylorTrackingSize = value
++			preferences.aimTaylorTrackingSpeedKey -> preferences.aimTaylorTrackingSpeed = value
++			preferences.aimBattsSizeKey -> preferences.aimBattsSize = value
++			preferences.aimBattsTimeKey -> preferences.aimBattsTime = value
++			preferences.aimStrafeActiveTimeKey -> preferences.aimStrafeActiveTime = value
++			preferences.aimStrafeStrengthKey -> preferences.aimStrafeStrength = value
++			preferences.aimHeadshotStrengthKey -> preferences.aimHeadshotStrength = value
++			preferences.aimHeadshotHoldTimeKey -> preferences.aimHeadshotHoldTime = value
+ 		}
+ 	}
+ 
+@@ -80,6 +150,15 @@
+ 		preferences.bitrateKey -> preferences.bitrate?.toString() ?: ""
+ 		preferences.codecKey -> preferences.codec.value
+ 		preferences.triggerCurvePresetKey -> preferences.triggerCurvePreset
++		preferences.aimStandardArActivationKey -> preferences.aimStandardArActivation
++		preferences.aimStandardArModeKey -> preferences.aimStandardArMode
++		preferences.aimStepArActivationKey -> preferences.aimStepArActivation
++		preferences.aimStepArModeKey -> preferences.aimStepArMode
++		preferences.aimTaylorVersionKey -> preferences.aimTaylorVersion
++		preferences.aimTaylorTypeKey -> preferences.aimTaylorType
++		preferences.aimTaylorShapeKey -> preferences.aimTaylorShape
++		preferences.aimTaylorActivationKey -> preferences.aimTaylorActivation
++		preferences.aimBattsActivationKey -> preferences.aimBattsActivation
+ 		else -> defValue
+ 	}
+ 
+@@ -108,6 +187,60 @@
+ 				if(value == null)
+ 					return
+ 				preferences.triggerCurvePreset = value
++			}
++			preferences.aimStandardArActivationKey ->
++			{
++				if(value == null)
++					return
++				preferences.aimStandardArActivation = value
++			}
++			preferences.aimStandardArModeKey ->
++			{
++				if(value == null)
++					return
++				preferences.aimStandardArMode = value
++			}
++			preferences.aimStepArActivationKey ->
++			{
++				if(value == null)
++					return
++				preferences.aimStepArActivation = value
++			}
++			preferences.aimStepArModeKey ->
++			{
++				if(value == null)
++					return
++				preferences.aimStepArMode = value
++			}
++			preferences.aimTaylorVersionKey ->
++			{
++				if(value == null)
++					return
++				preferences.aimTaylorVersion = value
++			}
++			preferences.aimTaylorTypeKey ->
++			{
++				if(value == null)
++					return
++				preferences.aimTaylorType = value
++			}
++			preferences.aimTaylorShapeKey ->
++			{
++				if(value == null)
++					return
++				preferences.aimTaylorShape = value
++			}
++			preferences.aimTaylorActivationKey ->
++			{
++				if(value == null)
++					return
++				preferences.aimTaylorActivation = value
++			}
++			preferences.aimBattsActivationKey ->
++			{
++				if(value == null)
++					return
++				preferences.aimBattsActivation = value
+ 			}
+ 		}
+ 	}
+--- a/android/app/src/main/java/com/metallic/chiaki/stream/StreamActivity.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/stream/StreamActivity.kt
+@@ -162,7 +162,31 @@
+ 				{ value: Boolean -> preferences.triggerHairR2Enabled = value }),
+ 			Triple(binding.toggleRapidFire,
+ 				{ preferences.triggerRapidFireEnabled },
+-				{ value: Boolean -> preferences.triggerRapidFireEnabled = value })
++				{ value: Boolean -> preferences.triggerRapidFireEnabled = value }),
++			Triple(binding.toggleStandardAr,
++				{ preferences.aimStandardArEnabled },
++				{ value: Boolean -> preferences.aimStandardArEnabled = value }),
++			Triple(binding.toggleStepAr,
++				{ preferences.aimStepArEnabled },
++				{ value: Boolean -> preferences.aimStepArEnabled = value }),
++			Triple(binding.toggleRecoilOnFly,
++				{ preferences.aimRecoilOnFlyEnabled },
++				{ value: Boolean -> preferences.aimRecoilOnFlyEnabled = value }),
++			Triple(binding.toggleTaylor,
++				{ preferences.aimTaylorEnabled },
++				{ value: Boolean -> preferences.aimTaylorEnabled = value }),
++			Triple(binding.toggleBatts,
++				{ preferences.aimBattsEnabled },
++				{ value: Boolean -> preferences.aimBattsEnabled = value }),
++			Triple(binding.toggleStrafe,
++				{ preferences.aimStrafeEnabled },
++				{ value: Boolean -> preferences.aimStrafeEnabled = value }),
++			Triple(binding.toggleHeadshot,
++				{ preferences.aimHeadshotEnabled },
++				{ value: Boolean -> preferences.aimHeadshotEnabled = value }),
++			Triple(binding.toggleAutoAim,
++				{ preferences.aimAutoAimEnabled },
++				{ value: Boolean -> preferences.aimAutoAimEnabled = value })
+ 		)
+ 		for((switch, _, write) in toggles)
+ 		{
+@@ -278,10 +302,14 @@
+ 		viewModel.session.state.observe(this, Observer { this.stateChanged(it) })
+ 		updateStatus()
+ 
+-		if(preferences.rumbleEnabled)
+-		{
++		// Rumble always observed: patch 04 rumble AR/boost
++		// reads the level even when phone vibration is off.
++		run {
+ 			val vibrator = getSystemService(VIBRATOR_SERVICE) as Vibrator
+ 			viewModel.session.rumbleState.observe(this, Observer {
++				viewModel.input.setRumble(it.left.toInt(), it.right.toInt())
++				if(!preferences.rumbleEnabled)
++					return@Observer
+ 				val amplitude = min(255, (it.left.toInt() + it.right.toInt()) / 2)
+ 				vibrator.cancel()
+ 				if(amplitude == 0)
+--- a/android/app/src/main/res/layout/activity_stream.xml
++++ b/android/app/src/main/res/layout/activity_stream.xml
+@@ -156,7 +156,7 @@
+         <ScrollView
+             android:id="@+id/triggerModsPanel"
+             android:layout_width="340dp"
+-            android:layout_height="wrap_content"
++            android:layout_height="match_parent"
+             android:layout_gravity="center"
+             android:layout_margin="24dp"
+             android:background="#1A1A1A"
+@@ -252,6 +252,95 @@
+                     android:textColor="#FFFFFF"
+                     android:textSize="16sp" />
+ 
++
++                <androidx.appcompat.widget.SwitchCompat
++                    android:id="@+id/toggleStandardAr"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:focusable="false"
++                    android:focusableInTouchMode="false"
++                    android:minHeight="56dp"
++                    android:text="@string/preferences_aim_standard_ar_enabled_title"
++                    android:textColor="#FFFFFF"
++                    android:textSize="16sp" />
++
++                <androidx.appcompat.widget.SwitchCompat
++                    android:id="@+id/toggleStepAr"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:focusable="false"
++                    android:focusableInTouchMode="false"
++                    android:minHeight="56dp"
++                    android:text="@string/preferences_aim_step_ar_enabled_title"
++                    android:textColor="#FFFFFF"
++                    android:textSize="16sp" />
++
++                <androidx.appcompat.widget.SwitchCompat
++                    android:id="@+id/toggleRecoilOnFly"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:focusable="false"
++                    android:focusableInTouchMode="false"
++                    android:minHeight="56dp"
++                    android:text="@string/preferences_aim_recoil_on_fly_enabled_title"
++                    android:textColor="#FFFFFF"
++                    android:textSize="16sp" />
++
++                <androidx.appcompat.widget.SwitchCompat
++                    android:id="@+id/toggleTaylor"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:focusable="false"
++                    android:focusableInTouchMode="false"
++                    android:minHeight="56dp"
++                    android:text="@string/preferences_aim_taylor_enabled_title"
++                    android:textColor="#FFFFFF"
++                    android:textSize="16sp" />
++
++                <androidx.appcompat.widget.SwitchCompat
++                    android:id="@+id/toggleBatts"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:focusable="false"
++                    android:focusableInTouchMode="false"
++                    android:minHeight="56dp"
++                    android:text="@string/preferences_aim_batts_enabled_title"
++                    android:textColor="#FFFFFF"
++                    android:textSize="16sp" />
++
++                <androidx.appcompat.widget.SwitchCompat
++                    android:id="@+id/toggleStrafe"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:focusable="false"
++                    android:focusableInTouchMode="false"
++                    android:minHeight="56dp"
++                    android:text="@string/preferences_aim_strafe_enabled_title"
++                    android:textColor="#FFFFFF"
++                    android:textSize="16sp" />
++
++                <androidx.appcompat.widget.SwitchCompat
++                    android:id="@+id/toggleHeadshot"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:focusable="false"
++                    android:focusableInTouchMode="false"
++                    android:minHeight="56dp"
++                    android:text="@string/preferences_aim_headshot_enabled_title"
++                    android:textColor="#FFFFFF"
++                    android:textSize="16sp" />
++
++                <androidx.appcompat.widget.SwitchCompat
++                    android:id="@+id/toggleAutoAim"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:focusable="false"
++                    android:focusableInTouchMode="false"
++                    android:minHeight="56dp"
++                    android:text="@string/preferences_aim_auto_aim_enabled_title"
++                    android:textColor="#FFFFFF"
++                    android:textSize="16sp" />
++
+                 <Button
+                     android:id="@+id/triggerModsCloseButton"
+                     android:layout_width="match_parent"
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -169,6 +169,234 @@
+     <string name="preferences_trigger_hair_threshold_percent_key">trigger_hair_threshold_percent</string>
+     <string name="preferences_trigger_rapid_fire_enabled_key">trigger_rapid_fire_enabled</string>
+     <string name="preferences_trigger_rapid_fire_rate_key">trigger_rapid_fire_rate</string>
++    <string name="preferences_category_title_aim_recoil">Adaptor controller mod — aim assist + anti-recoil (offline/story only)</string>
++    <string name="preferences_aim_recoil_credit_summary">Aim assist + anti-recoil behaviour adapted from ScottishTryHard v4.0 by Taylordrift21 (free script). Offline/story only — never online. All default off = stock. Order: Taylor/Batts micro-movement → strafe → headshot → anti-recoil → clamp.</string>
++    <string name="preferences_aim_standard_ar_enabled_title">Standard anti-recoil (offline/story only)</string>
++    <string name="preferences_aim_standard_ar_enabled_summary">Pulls aim down/sideways while firing to cancel recoil. Vertical/Horizontal below; script default 0 = set per gun</string>
++    <string name="preferences_aim_standard_ar_enabled_key">aim_standard_ar_enabled</string>
++    <string name="preferences_aim_standard_ar_vertical_title">AR vertical strength</string>
++    <string name="preferences_aim_standard_ar_vertical_summary">-99 to 99. Positive pulls down. Start 15-25 and tune per gun/sensitivity</string>
++    <string name="preferences_aim_standard_ar_vertical_key">aim_standard_ar_vertical</string>
++    <string name="preferences_aim_standard_ar_horizontal_title">AR horizontal strength</string>
++    <string name="preferences_aim_standard_ar_horizontal_summary">-99 to 99. Positive pulls right, negative left</string>
++    <string name="preferences_aim_standard_ar_horizontal_key">aim_standard_ar_horizontal</string>
++    <string name="preferences_aim_standard_ar_activation_title">AR activation</string>
++    <string name="preferences_aim_standard_ar_activation_summary">When standard anti-recoil runs</string>
++    <string name="preferences_aim_standard_ar_activation_key">aim_standard_ar_activation</string>
++    <string name="preferences_aim_standard_ar_mode_title">AR mode</string>
++    <string name="preferences_aim_standard_ar_mode_summary">Legacy = fixed strength. Rumble = strength grows with controller rumble while firing</string>
++    <string name="preferences_aim_standard_ar_mode_key">aim_standard_ar_mode</string>
++    <string name="preferences_aim_step_ar_enabled_title">Advanced step anti-recoil (offline/story only)</string>
++    <string name="preferences_aim_step_ar_enabled_summary">Recoil strength changes start/mid/end over the first seconds of fire</string>
++    <string name="preferences_aim_step_ar_enabled_key">aim_step_ar_enabled</string>
++    <string name="preferences_aim_step_ar_vertical_start_title">Step V start</string>
++    <string name="preferences_aim_step_ar_vertical_start_summary">Vertical strength, first phase</string>
++    <string name="preferences_aim_step_ar_vertical_start_key">aim_step_ar_vertical_start</string>
++    <string name="preferences_aim_step_ar_vertical_mid_title">Step V mid</string>
++    <string name="preferences_aim_step_ar_vertical_mid_summary">Vertical strength, second phase</string>
++    <string name="preferences_aim_step_ar_vertical_mid_key">aim_step_ar_vertical_mid</string>
++    <string name="preferences_aim_step_ar_vertical_end_title">Step V end</string>
++    <string name="preferences_aim_step_ar_vertical_end_summary">Vertical strength, third phase and after</string>
++    <string name="preferences_aim_step_ar_vertical_end_key">aim_step_ar_vertical_end</string>
++    <string name="preferences_aim_step_ar_vertical_time_title">Step V time</string>
++    <string name="preferences_aim_step_ar_vertical_time_summary">Total step time in 0.1s units (10 = 1.0s across 3 phases)</string>
++    <string name="preferences_aim_step_ar_vertical_time_key">aim_step_ar_vertical_time</string>
++    <string name="preferences_aim_step_ar_horizontal_start_title">Step H start</string>
++    <string name="preferences_aim_step_ar_horizontal_start_summary">Horizontal strength, first phase</string>
++    <string name="preferences_aim_step_ar_horizontal_start_key">aim_step_ar_horizontal_start</string>
++    <string name="preferences_aim_step_ar_horizontal_mid_title">Step H mid</string>
++    <string name="preferences_aim_step_ar_horizontal_mid_summary">Horizontal strength, second phase</string>
++    <string name="preferences_aim_step_ar_horizontal_mid_key">aim_step_ar_horizontal_mid</string>
++    <string name="preferences_aim_step_ar_horizontal_end_title">Step H end</string>
++    <string name="preferences_aim_step_ar_horizontal_end_summary">Horizontal strength, third phase and after</string>
++    <string name="preferences_aim_step_ar_horizontal_end_key">aim_step_ar_horizontal_end</string>
++    <string name="preferences_aim_step_ar_horizontal_time_title">Step H time</string>
++    <string name="preferences_aim_step_ar_horizontal_time_summary">Total horizontal step time in 0.1s units</string>
++    <string name="preferences_aim_step_ar_horizontal_time_key">aim_step_ar_horizontal_time</string>
++    <string name="preferences_aim_step_ar_activation_title">Step AR activation</string>
++    <string name="preferences_aim_step_ar_activation_summary">When step anti-recoil runs</string>
++    <string name="preferences_aim_step_ar_activation_key">aim_step_ar_activation</string>
++    <string name="preferences_aim_step_ar_mode_title">Step AR mode</string>
++    <string name="preferences_aim_step_ar_mode_summary">Standard fixed, Rumble adds rumble/2, Hybrid rumble on start phase only</string>
++    <string name="preferences_aim_step_ar_mode_key">aim_step_ar_mode</string>
++    <string name="preferences_aim_recoil_on_fly_enabled_title">Recoil on the fly</string>
++    <string name="preferences_aim_recoil_on_fly_enabled_summary">While aiming, D-pad Up/Down adjusts AR vertical by 2 and saves it</string>
++    <string name="preferences_aim_recoil_on_fly_enabled_key">aim_recoil_on_fly_enabled</string>
++    <string name="preferences_aim_taylor_enabled_title">Taylor Assist (offline/story only)</string>
++    <string name="preferences_aim_taylor_enabled_summary">Rotational aim assist: tiny circular stick movement while aiming/firing</string>
++    <string name="preferences_aim_taylor_enabled_key">aim_taylor_enabled</string>
++    <string name="preferences_aim_taylor_version_title">Taylor version</string>
++    <string name="preferences_aim_taylor_version_summary">Script versions V4/V5/V5+Boost/V6/V6++ (polar/direct phases)</string>
++    <string name="preferences_aim_taylor_version_key">aim_taylor_version</string>
++    <string name="preferences_aim_taylor_type_title">Taylor type</string>
++    <string name="preferences_aim_taylor_type_summary">Polar, Linear or Mixed waveform</string>
++    <string name="preferences_aim_taylor_type_key">aim_taylor_type</string>
++    <string name="preferences_aim_taylor_shape_title">Taylor shape</string>
++    <string name="preferences_aim_taylor_shape_summary">Curve shape traced by the stick</string>
++    <string name="preferences_aim_taylor_shape_key">aim_taylor_shape</string>
++    <string name="preferences_aim_taylor_shape_direction_title">Shape direction follows stick</string>
++    <string name="preferences_aim_taylor_shape_direction_summary">Flip curve direction with right-stick X direction</string>
++    <string name="preferences_aim_taylor_shape_direction_key">aim_taylor_shape_direction</string>
++    <string name="preferences_aim_taylor_ads_speed_title">Taylor ADS speed</string>
++    <string name="preferences_aim_taylor_ads_speed_summary">Angle speed while stick near centre</string>
++    <string name="preferences_aim_taylor_ads_speed_key">aim_taylor_ads_speed</string>
++    <string name="preferences_aim_taylor_speed_title">Taylor speed</string>
++    <string name="preferences_aim_taylor_speed_summary">Angle speed while stick pushed</string>
++    <string name="preferences_aim_taylor_speed_key">aim_taylor_speed</string>
++    <string name="preferences_aim_taylor_radius_title">Taylor radius</string>
++    <string name="preferences_aim_taylor_radius_summary">Size of the micro-movement (stick %)</string>
++    <string name="preferences_aim_taylor_radius_key">aim_taylor_radius</string>
++    <string name="preferences_aim_taylor_boost_fire_enabled_title">Boost on fire</string>
++    <string name="preferences_aim_taylor_boost_fire_enabled_summary">Radius/speed boost while firing</string>
++    <string name="preferences_aim_taylor_boost_fire_enabled_key">aim_taylor_boost_fire_enabled</string>
++    <string name="preferences_aim_taylor_boost_invert_title">Invert boost</string>
++    <string name="preferences_aim_taylor_boost_invert_summary">Boost shrinks/inverts radius instead of growing it</string>
++    <string name="preferences_aim_taylor_boost_invert_key">aim_taylor_boost_invert</string>
++    <string name="preferences_aim_taylor_boost_strength_title">Boost strength</string>
++    <string name="preferences_aim_taylor_boost_strength_summary">Boost radius amount</string>
++    <string name="preferences_aim_taylor_boost_strength_key">aim_taylor_boost_strength</string>
++    <string name="preferences_aim_taylor_boost_speed_title">Boost speed</string>
++    <string name="preferences_aim_taylor_boost_speed_summary">Extra angle speed while firing</string>
++    <string name="preferences_aim_taylor_boost_speed_key">aim_taylor_boost_speed</string>
++    <string name="preferences_aim_taylor_tracking_enabled_title">Taylor tracking</string>
++    <string name="preferences_aim_taylor_tracking_enabled_summary">Second slow circle added to the curve</string>
++    <string name="preferences_aim_taylor_tracking_enabled_key">aim_taylor_tracking_enabled</string>
++    <string name="preferences_aim_taylor_tracking_size_title">Tracking size</string>
++    <string name="preferences_aim_taylor_tracking_size_summary">Tracking circle size</string>
++    <string name="preferences_aim_taylor_tracking_size_key">aim_taylor_tracking_size</string>
++    <string name="preferences_aim_taylor_tracking_speed_title">Tracking speed</string>
++    <string name="preferences_aim_taylor_tracking_speed_summary">Tracking circle speed</string>
++    <string name="preferences_aim_taylor_tracking_speed_key">aim_taylor_tracking_speed</string>
++    <string name="preferences_aim_taylor_activation_title">Taylor activation</string>
++    <string name="preferences_aim_taylor_activation_summary">When Taylor Assist runs</string>
++    <string name="preferences_aim_taylor_activation_key">aim_taylor_activation</string>
++    <string name="preferences_aim_batts_enabled_title">Batts Assist (offline/story only)</string>
++    <string name="preferences_aim_batts_enabled_summary">Sticky aim: small square stick movement while aiming/firing</string>
++    <string name="preferences_aim_batts_enabled_key">aim_batts_enabled</string>
++    <string name="preferences_aim_batts_size_title">Batts sticky size</string>
++    <string name="preferences_aim_batts_size_summary">Square size (stick %)</string>
++    <string name="preferences_aim_batts_size_key">aim_batts_size</string>
++    <string name="preferences_aim_batts_time_title">Batts sticky time</string>
++    <string name="preferences_aim_batts_time_summary">Milliseconds per square step</string>
++    <string name="preferences_aim_batts_time_key">aim_batts_time</string>
++    <string name="preferences_aim_batts_activation_title">Batts activation</string>
++    <string name="preferences_aim_batts_activation_summary">When Batts Assist runs</string>
++    <string name="preferences_aim_batts_activation_key">aim_batts_activation</string>
++    <string name="preferences_aim_strafe_enabled_title">Strafe Assist (offline/story only)</string>
++    <string name="preferences_aim_strafe_enabled_summary">Left-stick wiggle at the start of firing</string>
++    <string name="preferences_aim_strafe_enabled_key">aim_strafe_enabled</string>
++    <string name="preferences_aim_strafe_active_time_title">Strafe active time</string>
++    <string name="preferences_aim_strafe_active_time_summary">Milliseconds after fire starts</string>
++    <string name="preferences_aim_strafe_active_time_key">aim_strafe_active_time</string>
++    <string name="preferences_aim_strafe_strength_title">Strafe strength</string>
++    <string name="preferences_aim_strafe_strength_summary">Left-stick wiggle size (stick %)</string>
++    <string name="preferences_aim_strafe_strength_key">aim_strafe_strength</string>
++    <string name="preferences_aim_headshot_enabled_title">Headshot Assist (offline/story only)</string>
++    <string name="preferences_aim_headshot_enabled_summary">Upward aim offset at the start of firing</string>
++    <string name="preferences_aim_headshot_enabled_key">aim_headshot_enabled</string>
++    <string name="preferences_aim_headshot_strength_title">Headshot strength</string>
++    <string name="preferences_aim_headshot_strength_summary">Upward offset (stick %)</string>
++    <string name="preferences_aim_headshot_strength_key">aim_headshot_strength</string>
++    <string name="preferences_aim_headshot_hold_time_title">Headshot hold time</string>
++    <string name="preferences_aim_headshot_hold_time_summary">Milliseconds after fire starts</string>
++    <string name="preferences_aim_headshot_hold_time_key">aim_headshot_hold_time</string>
++    <string name="preferences_aim_auto_aim_enabled_title">Auto Aim (offline/story only)</string>
++    <string name="preferences_aim_auto_aim_enabled_summary">Firing forces ADS on</string>
++    <string name="preferences_aim_auto_aim_enabled_key">aim_auto_aim_enabled</string>
++    <string-array name="preferences_aim_ar_activation_entries">
++        <item>ADS + Fire</item>
++        <item>Fire only</item>
++        <item>ADS+Fire or Fire</item>
++    </string-array>
++    <string-array name="preferences_aim_ar_activation_values">
++        <item>ads_fire</item>
++        <item>fire_only</item>
++        <item>both</item>
++    </string-array>
++    <string-array name="preferences_aim_aa_activation_entries">
++        <item>ADS or Fire</item>
++        <item>ADS + Fire</item>
++        <item>Fire only</item>
++        <item>ADS+Fire or Fire</item>
++    </string-array>
++    <string-array name="preferences_aim_aa_activation_values">
++        <item>ads_or_fire</item>
++        <item>ads_fire</item>
++        <item>fire_only</item>
++        <item>both</item>
++    </string-array>
++    <string-array name="preferences_aim_standard_ar_mode_entries">
++        <item>Legacy</item>
++        <item>Rumble</item>
++    </string-array>
++    <string-array name="preferences_aim_standard_ar_mode_values">
++        <item>legacy</item>
++        <item>rumble</item>
++    </string-array>
++    <string-array name="preferences_aim_step_ar_mode_entries">
++        <item>Standard</item>
++        <item>Rumble</item>
++        <item>Hybrid</item>
++    </string-array>
++    <string-array name="preferences_aim_step_ar_mode_values">
++        <item>standard</item>
++        <item>rumble</item>
++        <item>hybrid</item>
++    </string-array>
++    <string-array name="preferences_aim_taylor_version_entries">
++        <item>Version 4</item>
++        <item>Version 5</item>
++        <item>V5 + SpeedBoost</item>
++        <item>V6</item>
++        <item>V6 ++</item>
++    </string-array>
++    <string-array name="preferences_aim_taylor_version_values">
++        <item>v4</item>
++        <item>v5</item>
++        <item>v5_boost</item>
++        <item>v6</item>
++        <item>v6_plus</item>
++    </string-array>
++    <string-array name="preferences_aim_taylor_type_entries">
++        <item>Polar</item>
++        <item>Linear</item>
++        <item>Mixed</item>
++    </string-array>
++    <string-array name="preferences_aim_taylor_type_values">
++        <item>polar</item>
++        <item>linear</item>
++        <item>mixed</item>
++    </string-array>
++    <string-array name="preferences_aim_taylor_shape_entries">
++        <item>Circular</item>
++        <item>Tall Oval</item>
++        <item>Wide Oval</item>
++        <item>Spiral Oval</item>
++        <item>Spiral</item>
++        <item>Helix</item>
++        <item>KITT</item>
++        <item>Vertical Flare</item>
++        <item>Tartan Army</item>
++        <item>Jupiter</item>
++        <item>Bishop</item>
++        <item>Blade</item>
++        <item>Oscilirate</item>
++    </string-array>
++    <string-array name="preferences_aim_taylor_shape_values">
++        <item>0</item>
++        <item>1</item>
++        <item>2</item>
++        <item>3</item>
++        <item>4</item>
++        <item>5</item>
++        <item>6</item>
++        <item>7</item>
++        <item>8</item>
++        <item>9</item>
++        <item>10</item>
++        <item>11</item>
++        <item>12</item>
++    </string-array>
+     <string name="controller_only_title">Controller adaptor — play on your TV</string>
+     <string name="controller_only_trigger_mods_off">Trigger mods: off (stock)</string>
+     <string name="controller_only_triggers">L2 raw %1$d%% → out %2$d%%   R2 raw %3$d%% → out %4$d%%</string>
+@@ -185,8 +413,8 @@
+     <string name="controller_only_touchpad_seen">Touchpad: %1$d swipes, %2$d clicks, last at %3$d,%4$d</string>
+     <string name="controller_only_version">Chiaki Controller %s — no video, no on-screen buttons</string>
+     <string name="controller_only_disconnect">Disconnect</string>
+-    <string name="controller_only_trigger_mods_button">Trigger mods ▾</string>
+-    <string name="controller_only_trigger_mods_panel_title">Trigger mods — on/off</string>
++    <string name="controller_only_trigger_mods_button">Controller mods ▾</string>
++    <string name="controller_only_trigger_mods_panel_title">Controller mods — on/off</string>
+     <string name="controller_only_trigger_mods_panel_note">On/off only, applies live. Sliders stay in Settings.</string>
+     <string name="controller_only_trigger_mods_close">Close</string>
+ </resources>
+--- a/android/app/src/main/res/xml/preferences.xml
++++ b/android/app/src/main/res/xml/preferences.xml
+@@ -147,6 +147,366 @@
+     </PreferenceCategory>
+ 
+     <PreferenceCategory
++        app:key="category_aim_recoil"
++        app:title="@string/preferences_category_title_aim_recoil">
++        <Preference
++            app:key="aim_recoil_credit"
++            app:summary="@string/preferences_aim_recoil_credit_summary"
++            app:selectable="false" />
++        <SwitchPreference
++            app:key="@string/preferences_aim_standard_ar_enabled_key"
++            app:title="@string/preferences_aim_standard_ar_enabled_title"
++            app:summary="@string/preferences_aim_standard_ar_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_standard_ar_vertical_key"
++            app:title="@string/preferences_aim_standard_ar_vertical_title"
++            app:summary="@string/preferences_aim_standard_ar_vertical_summary"
++            app:min="-99"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="0"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_standard_ar_horizontal_key"
++            app:title="@string/preferences_aim_standard_ar_horizontal_title"
++            app:summary="@string/preferences_aim_standard_ar_horizontal_summary"
++            app:min="-99"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="0"
++            app:icon="@drawable/ic_gamepad" />
++        <ListPreference
++            app:key="@string/preferences_aim_standard_ar_activation_key"
++            app:title="@string/preferences_aim_standard_ar_activation_title"
++            app:summary="@string/preferences_aim_standard_ar_activation_summary"
++            app:entries="@array/preferences_aim_ar_activation_entries"
++            app:entryValues="@array/preferences_aim_ar_activation_values"
++            app:defaultValue="ads_fire"
++            app:icon="@drawable/ic_gamepad" />
++        <ListPreference
++            app:key="@string/preferences_aim_standard_ar_mode_key"
++            app:title="@string/preferences_aim_standard_ar_mode_title"
++            app:summary="@string/preferences_aim_standard_ar_mode_summary"
++            app:entries="@array/preferences_aim_standard_ar_mode_entries"
++            app:entryValues="@array/preferences_aim_standard_ar_mode_values"
++            app:defaultValue="legacy"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_aim_step_ar_enabled_key"
++            app:title="@string/preferences_aim_step_ar_enabled_title"
++            app:summary="@string/preferences_aim_step_ar_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_step_ar_vertical_start_key"
++            app:title="@string/preferences_aim_step_ar_vertical_start_title"
++            app:summary="@string/preferences_aim_step_ar_vertical_start_summary"
++            app:min="-99"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="0"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_step_ar_vertical_mid_key"
++            app:title="@string/preferences_aim_step_ar_vertical_mid_title"
++            app:summary="@string/preferences_aim_step_ar_vertical_mid_summary"
++            app:min="-99"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="0"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_step_ar_vertical_end_key"
++            app:title="@string/preferences_aim_step_ar_vertical_end_title"
++            app:summary="@string/preferences_aim_step_ar_vertical_end_summary"
++            app:min="-99"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="0"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_step_ar_vertical_time_key"
++            app:title="@string/preferences_aim_step_ar_vertical_time_title"
++            app:summary="@string/preferences_aim_step_ar_vertical_time_summary"
++            app:min="1"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="10"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_step_ar_horizontal_start_key"
++            app:title="@string/preferences_aim_step_ar_horizontal_start_title"
++            app:summary="@string/preferences_aim_step_ar_horizontal_start_summary"
++            app:min="-99"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="0"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_step_ar_horizontal_mid_key"
++            app:title="@string/preferences_aim_step_ar_horizontal_mid_title"
++            app:summary="@string/preferences_aim_step_ar_horizontal_mid_summary"
++            app:min="-99"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="0"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_step_ar_horizontal_end_key"
++            app:title="@string/preferences_aim_step_ar_horizontal_end_title"
++            app:summary="@string/preferences_aim_step_ar_horizontal_end_summary"
++            app:min="-99"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="0"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_step_ar_horizontal_time_key"
++            app:title="@string/preferences_aim_step_ar_horizontal_time_title"
++            app:summary="@string/preferences_aim_step_ar_horizontal_time_summary"
++            app:min="1"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="10"
++            app:icon="@drawable/ic_gamepad" />
++        <ListPreference
++            app:key="@string/preferences_aim_step_ar_activation_key"
++            app:title="@string/preferences_aim_step_ar_activation_title"
++            app:summary="@string/preferences_aim_step_ar_activation_summary"
++            app:entries="@array/preferences_aim_ar_activation_entries"
++            app:entryValues="@array/preferences_aim_ar_activation_values"
++            app:defaultValue="ads_fire"
++            app:icon="@drawable/ic_gamepad" />
++        <ListPreference
++            app:key="@string/preferences_aim_step_ar_mode_key"
++            app:title="@string/preferences_aim_step_ar_mode_title"
++            app:summary="@string/preferences_aim_step_ar_mode_summary"
++            app:entries="@array/preferences_aim_step_ar_mode_entries"
++            app:entryValues="@array/preferences_aim_step_ar_mode_values"
++            app:defaultValue="standard"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_aim_recoil_on_fly_enabled_key"
++            app:title="@string/preferences_aim_recoil_on_fly_enabled_title"
++            app:summary="@string/preferences_aim_recoil_on_fly_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_aim_taylor_enabled_key"
++            app:title="@string/preferences_aim_taylor_enabled_title"
++            app:summary="@string/preferences_aim_taylor_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <ListPreference
++            app:key="@string/preferences_aim_taylor_version_key"
++            app:title="@string/preferences_aim_taylor_version_title"
++            app:summary="@string/preferences_aim_taylor_version_summary"
++            app:entries="@array/preferences_aim_taylor_version_entries"
++            app:entryValues="@array/preferences_aim_taylor_version_values"
++            app:defaultValue="v5"
++            app:icon="@drawable/ic_gamepad" />
++        <ListPreference
++            app:key="@string/preferences_aim_taylor_type_key"
++            app:title="@string/preferences_aim_taylor_type_title"
++            app:summary="@string/preferences_aim_taylor_type_summary"
++            app:entries="@array/preferences_aim_taylor_type_entries"
++            app:entryValues="@array/preferences_aim_taylor_type_values"
++            app:defaultValue="polar"
++            app:icon="@drawable/ic_gamepad" />
++        <ListPreference
++            app:key="@string/preferences_aim_taylor_shape_key"
++            app:title="@string/preferences_aim_taylor_shape_title"
++            app:summary="@string/preferences_aim_taylor_shape_summary"
++            app:entries="@array/preferences_aim_taylor_shape_entries"
++            app:entryValues="@array/preferences_aim_taylor_shape_values"
++            app:defaultValue="0"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_aim_taylor_shape_direction_key"
++            app:title="@string/preferences_aim_taylor_shape_direction_title"
++            app:summary="@string/preferences_aim_taylor_shape_direction_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_taylor_ads_speed_key"
++            app:title="@string/preferences_aim_taylor_ads_speed_title"
++            app:summary="@string/preferences_aim_taylor_ads_speed_summary"
++            app:min="1"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="8"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_taylor_speed_key"
++            app:title="@string/preferences_aim_taylor_speed_title"
++            app:summary="@string/preferences_aim_taylor_speed_summary"
++            app:min="1"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="15"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_taylor_radius_key"
++            app:title="@string/preferences_aim_taylor_radius_title"
++            app:summary="@string/preferences_aim_taylor_radius_summary"
++            app:min="1"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="15"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_aim_taylor_boost_fire_enabled_key"
++            app:title="@string/preferences_aim_taylor_boost_fire_enabled_title"
++            app:summary="@string/preferences_aim_taylor_boost_fire_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_aim_taylor_boost_invert_key"
++            app:title="@string/preferences_aim_taylor_boost_invert_title"
++            app:summary="@string/preferences_aim_taylor_boost_invert_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_taylor_boost_strength_key"
++            app:title="@string/preferences_aim_taylor_boost_strength_title"
++            app:summary="@string/preferences_aim_taylor_boost_strength_summary"
++            app:min="1"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="5"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_taylor_boost_speed_key"
++            app:title="@string/preferences_aim_taylor_boost_speed_title"
++            app:summary="@string/preferences_aim_taylor_boost_speed_summary"
++            app:min="1"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="5"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_aim_taylor_tracking_enabled_key"
++            app:title="@string/preferences_aim_taylor_tracking_enabled_title"
++            app:summary="@string/preferences_aim_taylor_tracking_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_taylor_tracking_size_key"
++            app:title="@string/preferences_aim_taylor_tracking_size_title"
++            app:summary="@string/preferences_aim_taylor_tracking_size_summary"
++            app:min="1"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="2"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_taylor_tracking_speed_key"
++            app:title="@string/preferences_aim_taylor_tracking_speed_title"
++            app:summary="@string/preferences_aim_taylor_tracking_speed_summary"
++            app:min="1"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="2"
++            app:icon="@drawable/ic_gamepad" />
++        <ListPreference
++            app:key="@string/preferences_aim_taylor_activation_key"
++            app:title="@string/preferences_aim_taylor_activation_title"
++            app:summary="@string/preferences_aim_taylor_activation_summary"
++            app:entries="@array/preferences_aim_aa_activation_entries"
++            app:entryValues="@array/preferences_aim_aa_activation_values"
++            app:defaultValue="ads_or_fire"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_aim_batts_enabled_key"
++            app:title="@string/preferences_aim_batts_enabled_title"
++            app:summary="@string/preferences_aim_batts_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_batts_size_key"
++            app:title="@string/preferences_aim_batts_size_title"
++            app:summary="@string/preferences_aim_batts_size_summary"
++            app:min="1"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="10"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_batts_time_key"
++            app:title="@string/preferences_aim_batts_time_title"
++            app:summary="@string/preferences_aim_batts_time_summary"
++            app:min="1"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="20"
++            app:icon="@drawable/ic_gamepad" />
++        <ListPreference
++            app:key="@string/preferences_aim_batts_activation_key"
++            app:title="@string/preferences_aim_batts_activation_title"
++            app:summary="@string/preferences_aim_batts_activation_summary"
++            app:entries="@array/preferences_aim_aa_activation_entries"
++            app:entryValues="@array/preferences_aim_aa_activation_values"
++            app:defaultValue="ads_or_fire"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_aim_strafe_enabled_key"
++            app:title="@string/preferences_aim_strafe_enabled_title"
++            app:summary="@string/preferences_aim_strafe_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_strafe_active_time_key"
++            app:title="@string/preferences_aim_strafe_active_time_title"
++            app:summary="@string/preferences_aim_strafe_active_time_summary"
++            app:min="1"
++            android:max="2000"
++            app:showSeekBarValue="true"
++            app:defaultValue="300"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_strafe_strength_key"
++            app:title="@string/preferences_aim_strafe_strength_title"
++            app:summary="@string/preferences_aim_strafe_strength_summary"
++            app:min="1"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="50"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_aim_headshot_enabled_key"
++            app:title="@string/preferences_aim_headshot_enabled_title"
++            app:summary="@string/preferences_aim_headshot_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_headshot_strength_key"
++            app:title="@string/preferences_aim_headshot_strength_title"
++            app:summary="@string/preferences_aim_headshot_strength_summary"
++            app:min="1"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="20"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_headshot_hold_time_key"
++            app:title="@string/preferences_aim_headshot_hold_time_title"
++            app:summary="@string/preferences_aim_headshot_hold_time_summary"
++            app:min="1"
++            android:max="2000"
++            app:showSeekBarValue="true"
++            app:defaultValue="800"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_aim_auto_aim_enabled_key"
++            app:title="@string/preferences_aim_auto_aim_enabled_title"
++            app:summary="@string/preferences_aim_auto_aim_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++    </PreferenceCategory>
++
++    <PreferenceCategory
+         app:key="category_export"
+         app:title="@string/preferences_category_title_export">
+         <Preference
