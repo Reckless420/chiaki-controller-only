@@ -1,0 +1,74 @@
+# Patch 07 - Fix layout_behavior FQCNs (controller7)
+#
+# Root cause of the launch crash since controller1, proven
+# by Ashton's controller6 screenshot (2026-12-31):
+#   InflateException: Binary XML file line #60 in
+#   layout/activity_main: Could not inflate Behavior
+#   subclass com.metallic.chiaki.controller.main.
+#   FloatingActionButtonBackgroundBehavior
+#
+# activity_main.xml (stock) used relative behavior names
+# ".main.FloatingActionButtonBackgroundBehavior" and
+# ".main.FloatingActionButtonSpeedDialBehavior".
+# CoordinatorLayout resolves a leading-dot behavior name
+# against the runtime package (applicationId), not the code
+# namespace. Stock applicationId == namespace
+# (com.metallic.chiaki), so it worked. Patch 01 changed
+# applicationId to com.metallic.chiaki.controller so the app
+# installs alongside frame-gen/aim-assist, which silently
+# repointed both behaviors at a package with no classes:
+# black flash, close, every build controller1-6.
+# (Manifest android:name=".main.MainActivity" is fine: AGP
+# resolves manifest names against the namespace.)
+#
+# Fix: both layout_behavior values use the full class names
+# com.metallic.chiaki.main.FloatingActionButton*Behavior.
+# No package renames. Full audit of every XML class
+# reference (custom view tags, layout_behavior, fragment,
+# manifest components, tools:context) found exactly these
+# 2 broken references; preferences.xml fragments already
+# use full names, and the only other
+# com.metallic.chiaki.controller strings are the legitimate
+# applicationId + FileProvider authority.
+# scripts/check-controller-only.py now audits every XML
+# class reference with both resolution rules (runtime
+# applicationId vs manifest namespace) so this cannot
+# regress. Patch 06 protections kept (discovery default
+# OFF, crash capture, CI APK inspection) - the patch 06
+# error screen is what surfaced this. Version
+# 1.10.1-controller7, versionCode 18.
+#
+# Apply after patches 01+02+03+04+05+06, from the repo root.
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -28,8 +28,8 @@
+         applicationId "com.metallic.chiaki.controller"
+         minSdk 24
+         targetSdk 35
+-        versionCode 17
+-        versionName "$chiakiVersion-controller6"
++        versionCode 18
++        versionName "$chiakiVersion-controller7"
+         // Patch 06: explicit ABIs, arm64-v8a first (S25+).
+         // Stock relied on the AGP default set; if the built
+         // APK ever lacked the arm64 native library the app
+--- a/android/app/src/main/res/layout/activity_main.xml
++++ b/android/app/src/main/res/layout/activity_main.xml
+@@ -57,7 +57,7 @@
+         android:background="#44000000"
+         android:visibility="gone"
+         android:clickable="true"
+-        app:layout_behavior=".main.FloatingActionButtonBackgroundBehavior"/>
++        app:layout_behavior="com.metallic.chiaki.main.FloatingActionButtonBackgroundBehavior"/>
+ 
+     <LinearLayout
+         android:id="@+id/floatingActionButtonDial"
+@@ -69,7 +69,7 @@
+         android:layout_marginRight="20dp"
+         android:layout_height="wrap_content"
+         android:layout_width="wrap_content"
+-        app:layout_behavior=".main.FloatingActionButtonSpeedDialBehavior"
++        app:layout_behavior="com.metallic.chiaki.main.FloatingActionButtonSpeedDialBehavior"
+         android:gravity="right"
+         android:clipChildren="false">
+ 
