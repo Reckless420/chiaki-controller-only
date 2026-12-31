@@ -1,0 +1,966 @@
+# Patch 02 - Adaptor controller mod: trigger mods
+#
+# Ashton (2026-12-30): DS4 triggers don't fully register most
+# of the time in GTA 6 (driving gas/brake, workout hold in a
+# zone then slowly let go). "This will be an adaptor
+# contoller mod" - app name/repo unchanged.
+#
+# Each mod its own toggle, ALL default OFF = stock input.
+# No trigger swap, no profiles (dropped in planning).
+# - Calibration: guided capture on the status screen (8s,
+#   triggers suppressed), real max per trigger mapped to
+#   100%, <30% rejected, reset in Settings.
+# - Deadzone 0-30% + curve Linear/Fast/Slow (default slow).
+# - Release smoothing 1-10 (default 5): slow let-go glides,
+#   full/fast release snaps, pressing instant.
+# - Hair L2/R2 separate toggles, threshold 5-50% (default
+#   10%, hysteresis), overrides calibration/curve per side.
+# - Rapid fire 5-20/s (default 10), ONLY while L2 held +
+#   R2 held, hip-fire normal, instant stop. Offline/story.
+# Order: calibration -> deadzone/curve -> hair override ->
+# release smoothing -> rapid fire taps final R2 output.
+# Status screen: active mods + raw % -> output % live.
+# Version 1.10.1-controller2.
+#
+# Apply after patch 01, from the repo root:
+#   patch -p1 < patches/01-controller-only.patch
+#   patch -p1 < patches/02-trigger-mods.patch
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -28,8 +28,8 @@
+         applicationId "com.metallic.chiaki.controller"
+         minSdk 24
+         targetSdk 35
+-        versionCode 12
+-        versionName "$chiakiVersion-controller1"
++        versionCode 13
++        versionName "$chiakiVersion-controller2"
+         externalNativeBuild {
+             cmake {
+                 arguments "-DCHIAKI_ENABLE_TESTS=OFF",
+--- a/android/app/src/main/java/com/metallic/chiaki/common/Preferences.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/common/Preferences.kt
+@@ -112,6 +112,84 @@
+ 			Codec.values().firstOrNull { it.value == value }
+ 		}  ?: codecDefault
+ 		set(value) { sharedPreferences.edit().putString(codecKey, value.value).apply() }
++
++	// Adaptor controller mod: trigger mods. Each mod its own
++	// toggle, ALL default off = stock input. Every key here has
++	// a matching branch in SettingsFragment.DataStore (get AND
++	// put) — a missing branch is exactly how toggles silently
++	// failed to save in the aim-assist build (patch 18 lesson).
++	val triggerCalibrationEnabledKey get() = resources.getString(R.string.preferences_trigger_calibration_enabled_key)
++	var triggerCalibrationEnabled
++		get() = sharedPreferences.getBoolean(triggerCalibrationEnabledKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(triggerCalibrationEnabledKey, value).apply() }
++	val triggerCalibrationL2MaxKey get() = resources.getString(R.string.preferences_trigger_calibration_l2_max_key)
++	var triggerCalibrationL2Max
++		get() = sharedPreferences.getInt(triggerCalibrationL2MaxKey, 255).coerceIn(77, 255)
++		set(value) { sharedPreferences.edit().putInt(triggerCalibrationL2MaxKey, value.coerceIn(77, 255)).apply() }
++	val triggerCalibrationR2MaxKey get() = resources.getString(R.string.preferences_trigger_calibration_r2_max_key)
++	var triggerCalibrationR2Max
++		get() = sharedPreferences.getInt(triggerCalibrationR2MaxKey, 255).coerceIn(77, 255)
++		set(value) { sharedPreferences.edit().putInt(triggerCalibrationR2MaxKey, value.coerceIn(77, 255)).apply() }
++
++	val triggerDeadzoneCurveEnabledKey get() = resources.getString(R.string.preferences_trigger_deadzone_curve_enabled_key)
++	var triggerDeadzoneCurveEnabled
++		get() = sharedPreferences.getBoolean(triggerDeadzoneCurveEnabledKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(triggerDeadzoneCurveEnabledKey, value).apply() }
++	val triggerDeadzonePercentKey get() = resources.getString(R.string.preferences_trigger_deadzone_percent_key)
++	var triggerDeadzonePercent
++		get() = sharedPreferences.getInt(triggerDeadzonePercentKey, 5).coerceIn(0, 30)
++		set(value) { sharedPreferences.edit().putInt(triggerDeadzonePercentKey, value.coerceIn(0, 30)).apply() }
++	val triggerCurvePresetKey get() = resources.getString(R.string.preferences_trigger_curve_preset_key)
++	var triggerCurvePreset
++		get() = sharedPreferences.getString(triggerCurvePresetKey, "slow") ?: "slow"
++		set(value) { sharedPreferences.edit().putString(triggerCurvePresetKey, value).apply() }
++
++	val triggerReleaseSmoothingEnabledKey get() = resources.getString(R.string.preferences_trigger_release_smoothing_enabled_key)
++	var triggerReleaseSmoothingEnabled
++		get() = sharedPreferences.getBoolean(triggerReleaseSmoothingEnabledKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(triggerReleaseSmoothingEnabledKey, value).apply() }
++	val triggerReleaseSmoothingStrengthKey get() = resources.getString(R.string.preferences_trigger_release_smoothing_strength_key)
++	var triggerReleaseSmoothingStrength
++		get() = sharedPreferences.getInt(triggerReleaseSmoothingStrengthKey, 5).coerceIn(1, 10)
++		set(value) { sharedPreferences.edit().putInt(triggerReleaseSmoothingStrengthKey, value.coerceIn(1, 10)).apply() }
++
++	val triggerHairL2EnabledKey get() = resources.getString(R.string.preferences_trigger_hair_l2_enabled_key)
++	var triggerHairL2Enabled
++		get() = sharedPreferences.getBoolean(triggerHairL2EnabledKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(triggerHairL2EnabledKey, value).apply() }
++	val triggerHairR2EnabledKey get() = resources.getString(R.string.preferences_trigger_hair_r2_enabled_key)
++	var triggerHairR2Enabled
++		get() = sharedPreferences.getBoolean(triggerHairR2EnabledKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(triggerHairR2EnabledKey, value).apply() }
++	val triggerHairThresholdPercentKey get() = resources.getString(R.string.preferences_trigger_hair_threshold_percent_key)
++	var triggerHairThresholdPercent
++		get() = sharedPreferences.getInt(triggerHairThresholdPercentKey, 10).coerceIn(5, 50)
++		set(value) { sharedPreferences.edit().putInt(triggerHairThresholdPercentKey, value.coerceIn(5, 50)).apply() }
++
++	val triggerRapidFireEnabledKey get() = resources.getString(R.string.preferences_trigger_rapid_fire_enabled_key)
++	var triggerRapidFireEnabled
++		get() = sharedPreferences.getBoolean(triggerRapidFireEnabledKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(triggerRapidFireEnabledKey, value).apply() }
++	val triggerRapidFireRateKey get() = resources.getString(R.string.preferences_trigger_rapid_fire_rate_key)
++	var triggerRapidFireRate
++		get() = sharedPreferences.getInt(triggerRapidFireRateKey, 10).coerceIn(5, 20)
++		set(value) { sharedPreferences.edit().putInt(triggerRapidFireRateKey, value.coerceIn(5, 20)).apply() }
++
++	fun triggerSettings() = com.metallic.chiaki.session.TriggerSettings(
++		calibrationEnabled = triggerCalibrationEnabled,
++		calibrationL2Max = triggerCalibrationL2Max,
++		calibrationR2Max = triggerCalibrationR2Max,
++		deadzoneCurveEnabled = triggerDeadzoneCurveEnabled,
++		deadzonePercent = triggerDeadzonePercent,
++		curvePreset = triggerCurvePreset,
++		releaseSmoothingEnabled = triggerReleaseSmoothingEnabled,
++		releaseSmoothingStrength = triggerReleaseSmoothingStrength,
++		hairL2Enabled = triggerHairL2Enabled,
++		hairR2Enabled = triggerHairR2Enabled,
++		hairThresholdPercent = triggerHairThresholdPercent,
++		rapidFireEnabled = triggerRapidFireEnabled,
++		rapidFireRate = triggerRapidFireRate
++	)
+ 
+ 	// Controller-only adaptor: the stream profile is FORCED, not
+ 	// a setting. Remote Play still negotiates a video stream
+--- a/android/app/src/main/java/com/metallic/chiaki/session/StreamInput.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/session/StreamInput.kt
+@@ -6,6 +6,7 @@
+ import android.hardware.input.InputManager
+ import android.os.Handler
+ import android.os.Looper
++import android.os.SystemClock
+ import android.util.Log
+ import android.view.*
+ import androidx.lifecycle.Lifecycle
+@@ -58,6 +59,100 @@
+ 		catch(t: Throwable) { Log.w("ChiakiController", "diagnostics callback failed: ${t.message}") }
+ 	}
+ 
++	// Adaptor controller mod: trigger shaping engine. Settings
++	// snapshot at session start (Settings is reachable before
++	// connecting); calibration capture reloads it live.
++	private val triggerEngine = TriggerModEngine(preferences.triggerSettings())
++
++	val triggerModsSummary: String get() = triggerEngine.settings.activeSummary()
++	val rawL2Percent: Int get() = TriggerSettings.percent(triggerEngine.rawL2)
++	val rawR2Percent: Int get() = TriggerSettings.percent(triggerEngine.rawR2)
++	val outL2Percent: Int get() = TriggerSettings.percent(triggerEngine.outL2)
++	val outR2Percent: Int get() = TriggerSettings.percent(triggerEngine.outR2)
++
++	// Calibration capture state (guided, on the status screen).
++	var calibrationResultText: String? = null
++		private set
++	private var calibrating = false
++	private var calibrationEndMs = 0L
++	private var calibrationMaxL2 = 0
++	private var calibrationMaxR2 = 0
++	private var lastMotionL2 = 0
++	private var lastMotionR2 = 0
++	val calibrationSecondsLeft: Int get() =
++		if(calibrating) ((calibrationEndMs - SystemClock.elapsedRealtime() + 999) / 1000).toInt().coerceAtLeast(0) else 0
++	val isCalibrating: Boolean get() = calibrating
++
++	private val triggerHandler = Handler(Looper.getMainLooper())
++	private var triggerTickScheduled = false
++	private val triggerTickRunnable = Runnable {
++		triggerTickScheduled = false
++		// Rapid-fire phase / release-smoothing settling must keep
++		// resending even when the physical controller is silent.
++		if(triggerEngine.needsTick())
++			controllerStateUpdated()
++	}
++	private val calibrationFinishRunnable = Runnable { finishTriggerCalibration() }
++
++	private fun scheduleTriggerTickIfNeeded()
++	{
++		if(triggerTickScheduled || !triggerEngine.needsTick())
++			return
++		triggerTickScheduled = true
++		triggerHandler.postDelayed(triggerTickRunnable, 8)
++	}
++
++	fun startTriggerCalibration()
++	{
++		if(calibrating)
++			return
++		calibrating = true
++		calibrationResultText = null
++		calibrationMaxL2 = lastMotionL2
++		calibrationMaxR2 = lastMotionR2
++		calibrationEndMs = SystemClock.elapsedRealtime() + 8000
++		triggerEngine.reset()
++		diag("TriggerMods calibration started: squeeze L2+R2 fully (triggers suppressed)")
++		triggerHandler.postDelayed(calibrationFinishRunnable, 8000)
++		controllerStateUpdated()
++	}
++
++	private fun finishTriggerCalibration()
++	{
++		if(!calibrating)
++			return
++		calibrating = false
++		val l2Percent = TriggerSettings.percent(calibrationMaxL2)
++		val r2Percent = TriggerSettings.percent(calibrationMaxR2)
++		if(calibrationMaxL2 >= TriggerModEngine.MIN_CALIBRATION_MAX &&
++			calibrationMaxR2 >= TriggerModEngine.MIN_CALIBRATION_MAX)
++		{
++			preferences.triggerCalibrationL2Max = calibrationMaxL2
++			preferences.triggerCalibrationR2Max = calibrationMaxR2
++			triggerEngine.settings = preferences.triggerSettings()
++			calibrationResultText = "Calibration saved: L2 max $l2Percent%, R2 max $r2Percent%"
++			diag("TriggerMods calibration saved L2max=$calibrationMaxL2 ($l2Percent%) R2max=$calibrationMaxR2 ($r2Percent%)")
++		}
++		else
++		{
++			// Absurd/partial squeeze: keep the old calibration.
++			calibrationResultText =
++				"Calibration not saved — squeeze harder (max seen L2 $l2Percent%, R2 $r2Percent%, need 30%+)"
++			diag("TriggerMods calibration rejected L2max=$calibrationMaxL2 R2max=$calibrationMaxR2 (below 30%)")
++		}
++		triggerEngine.reset()
++		controllerStateUpdated()
++	}
++
++	private fun cancelTriggerCalibration()
++	{
++		if(!calibrating)
++			return
++		calibrating = false
++		triggerHandler.removeCallbacks(calibrationFinishRunnable)
++		diag("TriggerMods calibration cancelled")
++	}
++
+ 	val controllerState: ControllerState get()
+ 	{
+ 		val controllerState = keyControllerState or motionControllerState
+@@ -67,6 +162,23 @@
+ 			controllerState.l2State = motionControllerState.l2State
+ 		if(motionControllerState.r2State > 0U)
+ 			controllerState.r2State = motionControllerState.r2State
++		// Adaptor controller mod: shape triggers (all toggles
++		// off = identity/stock). While calibrating, triggers are
++		// suppressed so squeezing cannot drive/shoot in game.
++		if(calibrating)
++		{
++			controllerState.l2State = 0U
++			controllerState.r2State = 0U
++		}
++		else
++		{
++			val shaped = triggerEngine.process(
++				controllerState.l2State.toInt(),
++				controllerState.r2State.toInt(),
++				SystemClock.elapsedRealtime())
++			controllerState.l2State = shaped.first.toUByte()
++			controllerState.r2State = shaped.second.toUByte()
++		}
+ 		return controllerState or capturedTouchpadState
+ 	}
+ 
+@@ -293,6 +405,10 @@
+ 			motionControllerState.leftY = 0
+ 			motionControllerState.rightX = 0
+ 			motionControllerState.rightY = 0
++			lastMotionL2 = 0
++			lastMotionR2 = 0
++			cancelTriggerCalibration()
++			triggerEngine.reset()
+ 			clearCapturedTouchpad()
+ 			controllerStateUpdated()
+ 		}
+@@ -391,6 +507,7 @@
+ 	private fun controllerStateUpdated()
+ 	{
+ 		controllerStateChangedCallback?.let { it(controllerState) }
++		scheduleTriggerTickIfNeeded()
+ 	}
+ 
+ 	fun dispatchKeyEvent(event: KeyEvent): Boolean
+@@ -464,6 +581,17 @@
+ 		motionControllerState.rightY = event.getAxisValue(MotionEvent.AXIS_RZ).signedAxis()
+ 		motionControllerState.l2State = event.getAxisValue(MotionEvent.AXIS_LTRIGGER).unsignedAxis()
+ 		motionControllerState.r2State = event.getAxisValue(MotionEvent.AXIS_RTRIGGER).unsignedAxis()
++		// Calibration captures the analog axis max only — key
++		// events report a digital 255 and would poison the max.
++		lastMotionL2 = motionControllerState.l2State.toInt()
++		lastMotionR2 = motionControllerState.r2State.toInt()
++		if(calibrating)
++		{
++			if(lastMotionL2 > calibrationMaxL2)
++				calibrationMaxL2 = lastMotionL2
++			if(lastMotionR2 > calibrationMaxR2)
++				calibrationMaxR2 = lastMotionR2
++		}
+ 		motionControllerState.buttons = motionControllerState.buttons.let {
+ 			val dpadX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+ 			val dpadY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+--- /dev/null
++++ b/android/app/src/main/java/com/metallic/chiaki/session/TriggerMods.kt
+@@ -0,0 +1,268 @@
++// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
++
++package com.metallic.chiaki.session
++
++import kotlin.math.max
++import kotlin.math.min
++import kotlin.math.pow
++import kotlin.math.roundToInt
++
++/**
++ * Adaptor controller mod: trigger shaping for the controller-only
++ * adaptor. Ashton's DS4 triggers do not fully register most of
++ * the time in GTA 6 (driving gas/brake, and the workout
++ * hold-in-the-zone then slowly-let-go), so calibration — mapping
++ * each trigger's real maximum pull to 100% — is the main fix.
++ * Hair triggers and rapid fire are for offline/story shooters.
++ *
++ * Every mod is its own toggle, all default OFF, and all-off is
++ * exactly stock input (identity). No trigger swap, no profiles.
++ *
++ * Order of operations (also in README + Settings summary):
++ *   1. calibration / outer saturation (per-trigger captured max)
++ *   2. deadzone + curve
++ *   3. hair trigger override (per side; replaces 1+2 shaping)
++ *   4. release smoothing (slow let-go glides, full release snaps)
++ *   5. rapid fire taps the final R2 output (L2-held gate only)
++ */
++data class TriggerSettings(
++	val calibrationEnabled: Boolean = false,
++	val calibrationL2Max: Int = 255,
++	val calibrationR2Max: Int = 255,
++	val deadzoneCurveEnabled: Boolean = false,
++	val deadzonePercent: Int = 5,
++	val curvePreset: String = CURVE_SLOW,
++	val releaseSmoothingEnabled: Boolean = false,
++	val releaseSmoothingStrength: Int = 5,
++	val hairL2Enabled: Boolean = false,
++	val hairR2Enabled: Boolean = false,
++	val hairThresholdPercent: Int = 10,
++	val rapidFireEnabled: Boolean = false,
++	val rapidFireRate: Int = 10
++)
++{
++	val anyEnabled: Boolean get() =
++		calibrationEnabled || deadzoneCurveEnabled || releaseSmoothingEnabled ||
++			hairL2Enabled || hairR2Enabled || rapidFireEnabled
++
++	fun activeSummary(): String
++	{
++		if(!anyEnabled)
++			return "Trigger mods: off (stock)"
++		val parts = mutableListOf<String>()
++		if(calibrationEnabled)
++			parts.add("Calibration L2 max ${percent(calibrationL2Max)}% R2 max ${percent(calibrationR2Max)}%")
++		if(deadzoneCurveEnabled)
++			parts.add("Curve $curvePreset dz $deadzonePercent%")
++		if(releaseSmoothingEnabled)
++			parts.add("Release smoothing $releaseSmoothingStrength")
++		if(hairL2Enabled)
++			parts.add("Hair L2")
++		if(hairR2Enabled)
++			parts.add("Hair R2")
++		if(rapidFireEnabled)
++			parts.add("Rapid fire $rapidFireRate/s (aim only)")
++		return "Trigger mods: " + parts.joinToString(", ")
++	}
++
++	companion object
++	{
++		const val CURVE_LINEAR = "linear"
++		const val CURVE_FAST = "fast"
++		const val CURVE_SLOW = "slow"
++		fun percent(value: Int): Int = (value.coerceIn(0, 255) * 100 + 127) / 255
++	}
++}
++
++class TriggerModEngine(var settings: TriggerSettings)
++{
++	var rawL2 = 0
++		private set
++	var rawR2 = 0
++		private set
++	var outL2 = 0
++		private set
++	var outR2 = 0
++		private set
++	var rapidActive = false
++		private set
++
++	private class Side
++	{
++		var hairOn = false
++		var smooth = 0f
++		var target = 0
++	}
++
++	private val sideL2 = Side()
++	private val sideR2 = Side()
++	private var lastProcessMs = -1L
++	private var rapidStartMs = -1L
++
++	fun reset()
++	{
++		sideL2.hairOn = false
++		sideR2.hairOn = false
++		sideL2.smooth = 0f
++		sideR2.smooth = 0f
++		sideL2.target = 0
++		sideR2.target = 0
++		rawL2 = 0
++		rawR2 = 0
++		outL2 = 0
++		outR2 = 0
++		rapidActive = false
++		rapidStartMs = -1L
++		lastProcessMs = -1L
++	}
++
++	/** True while a timer must keep resending state (rapid-fire
++	 *  phase changes or release smoothing still settling), even
++	 *  when the physical controller sends no new events. */
++	fun needsTick(): Boolean
++	{
++		if(rapidActive)
++			return true
++		if(!settings.releaseSmoothingEnabled)
++			return false
++		return sideL2.smooth > sideL2.target + 0.5f ||
++			sideR2.smooth > sideR2.target + 0.5f
++	}
++
++	fun process(rawL2In: Int, rawR2In: Int, nowMs: Long): Pair<Int, Int>
++	{
++		rawL2 = rawL2In.coerceIn(0, 255)
++		rawR2 = rawR2In.coerceIn(0, 255)
++		val dtMs = if(lastProcessMs < 0) 16L else (nowMs - lastProcessMs).coerceIn(0L, 100L)
++		lastProcessMs = nowMs
++
++		if(!settings.anyEnabled)
++		{
++			// All off = stock, exactly. Keep internal state synced
++			// so flipping a toggle later cannot jump.
++			sideL2.hairOn = false
++			sideR2.hairOn = false
++			sideL2.smooth = rawL2.toFloat()
++			sideR2.smooth = rawR2.toFloat()
++			sideL2.target = rawL2
++			sideR2.target = rawR2
++			rapidActive = false
++			rapidStartMs = -1L
++			outL2 = rawL2
++			outR2 = rawR2
++			return Pair(outL2, outR2)
++		}
++
++		outL2 = processSide(sideL2, rawL2, settings.calibrationL2Max, settings.hairL2Enabled, dtMs)
++		outR2 = processSide(sideR2, rawR2, settings.calibrationR2Max, settings.hairR2Enabled, dtMs)
++
++		// Rapid fire last: taps the final R2 output, only while
++		// aiming (L2 held) and R2 held. Hip-fire stays normal.
++		// Gate is on RAW pulls so release smoothing can never
++		// keep it firing after the finger comes off.
++		val gate = settings.rapidFireEnabled &&
++			TriggerSettings.percent(rawL2) >= RAPID_GATE_PERCENT &&
++			TriggerSettings.percent(rawR2) >= RAPID_GATE_PERCENT
++		if(gate)
++		{
++			if(rapidStartMs < 0)
++				rapidStartMs = nowMs
++			rapidActive = true
++			val periodMs = 1000L / settings.rapidFireRate.coerceIn(5, 20)
++			val phaseMs = (nowMs - rapidStartMs) % periodMs
++			if(phaseMs >= periodMs / 2)
++				outR2 = 0
++		}
++		else
++		{
++			rapidActive = false
++			rapidStartMs = -1L
++		}
++		return Pair(outL2, outR2)
++	}
++
++	private fun processSide(side: Side, raw: Int, calibrationMax: Int, hairEnabled: Boolean, dtMs: Long): Int
++	{
++		val shaped: Int
++		if(hairEnabled)
++		{
++			// Hair override: threshold on physical pull percent,
++			// 3-point hysteresis so it cannot flicker at the edge.
++			val rawPercent = TriggerSettings.percent(raw)
++			val threshold = settings.hairThresholdPercent.coerceIn(5, 50)
++			if(side.hairOn)
++			{
++				if(rawPercent < max(2, threshold - 3))
++					side.hairOn = false
++			}
++			else if(rawPercent >= threshold)
++				side.hairOn = true
++			shaped = if(side.hairOn) 255 else 0
++		}
++		else
++		{
++			side.hairOn = false
++			// 1. Calibration: captured real max maps to full.
++			var value = raw.toFloat()
++			if(settings.calibrationEnabled)
++			{
++				val maxRaw = calibrationMax.coerceIn(MIN_CALIBRATION_MAX, 255)
++				value = min(255f, raw.toFloat() * 255f / maxRaw.toFloat())
++			}
++			// 2. Deadzone + curve.
++			if(settings.deadzoneCurveEnabled)
++			{
++				val deadzone = settings.deadzonePercent.coerceIn(0, 30) / 100f
++				var x = value / 255f
++				x = if(x < deadzone) 0f else (x - deadzone) / (1f - deadzone)
++				x = when(settings.curvePreset)
++				{
++					TriggerSettings.CURVE_FAST -> x.pow(0.6f)
++					TriggerSettings.CURVE_SLOW -> x.pow(1.6f)
++					else -> x
++				}
++				value = x * 255f
++			}
++			shaped = value.roundToInt().coerceIn(0, 255)
++		}
++		side.target = shaped
++
++		// 4. Release smoothing: pressing is instant; a slow
++		// let-go glides down at a capped rate instead of dropping
++		// in worn-trigger jumps. Full release (raw 0) and big
++		// intentional drops snap immediately — no added lag when
++		// the finger comes off or the player dumps the trigger.
++		if(!settings.releaseSmoothingEnabled)
++		{
++			side.smooth = shaped.toFloat()
++			return shaped
++		}
++		val current = side.smooth
++		side.smooth = when
++		{
++			shaped.toFloat() >= current -> shaped.toFloat()
++			raw == 0 -> 0f
++			current - shaped > FAST_DROP_UNITS -> shaped.toFloat()
++			else ->
++			{
++				val strength = settings.releaseSmoothingStrength.coerceIn(1, 10)
++				// Percent-per-second cap: strength 1 = 240%/s
++				// (barely there), 5 = 160%/s, 10 = 60%/s (glide).
++				val rateUnitsPerSec = (260 - strength * 20) * 255f / 100f
++				max(shaped.toFloat(), current - rateUnitsPerSec * dtMs.toFloat() / 1000f)
++			}
++		}
++		return side.smooth.roundToInt().coerceIn(0, 255)
++	}
++
++	companion object
++	{
++		// Captured max below 30% is rejected as an accidental
++		// partial squeeze, never stored/applied.
++		const val MIN_CALIBRATION_MAX = 77
++		const val RAPID_GATE_PERCENT = 10
++		// A one-step drop bigger than 40% is an intentional
++		// fast release, not worn-trigger jitter: snap.
++		const val FAST_DROP_UNITS = 102f
++	}
++}
+--- a/android/app/src/main/java/com/metallic/chiaki/settings/SettingsFragment.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/settings/SettingsFragment.kt
+@@ -20,11 +20,20 @@
+ 
+ class DataStore(val preferences: Preferences): PreferenceDataStore()
+ {
++	// Every trigger-mod key MUST have a branch here, get and
++	// put — missing branches are how toggles silently failed
++	// to save in the aim-assist build (patch 18 lesson).
+ 	override fun getBoolean(key: String?, defValue: Boolean) = when(key)
+ 	{
+ 		preferences.logVerboseKey -> preferences.logVerbose
+ 		preferences.swapCrossMoonKey -> preferences.swapCrossMoon
+ 		preferences.rumbleEnabledKey -> preferences.rumbleEnabled
++		preferences.triggerCalibrationEnabledKey -> preferences.triggerCalibrationEnabled
++		preferences.triggerDeadzoneCurveEnabledKey -> preferences.triggerDeadzoneCurveEnabled
++		preferences.triggerReleaseSmoothingEnabledKey -> preferences.triggerReleaseSmoothingEnabled
++		preferences.triggerHairL2EnabledKey -> preferences.triggerHairL2Enabled
++		preferences.triggerHairR2EnabledKey -> preferences.triggerHairR2Enabled
++		preferences.triggerRapidFireEnabledKey -> preferences.triggerRapidFireEnabled
+ 		else -> defValue
+ 	}
+ 
+@@ -35,6 +44,32 @@
+ 			preferences.logVerboseKey -> preferences.logVerbose = value
+ 			preferences.swapCrossMoonKey -> preferences.swapCrossMoon = value
+ 			preferences.rumbleEnabledKey -> preferences.rumbleEnabled = value
++			preferences.triggerCalibrationEnabledKey -> preferences.triggerCalibrationEnabled = value
++			preferences.triggerDeadzoneCurveEnabledKey -> preferences.triggerDeadzoneCurveEnabled = value
++			preferences.triggerReleaseSmoothingEnabledKey -> preferences.triggerReleaseSmoothingEnabled = value
++			preferences.triggerHairL2EnabledKey -> preferences.triggerHairL2Enabled = value
++			preferences.triggerHairR2EnabledKey -> preferences.triggerHairR2Enabled = value
++			preferences.triggerRapidFireEnabledKey -> preferences.triggerRapidFireEnabled = value
++		}
++	}
++
++	override fun getInt(key: String?, defValue: Int) = when(key)
++	{
++		preferences.triggerDeadzonePercentKey -> preferences.triggerDeadzonePercent
++		preferences.triggerReleaseSmoothingStrengthKey -> preferences.triggerReleaseSmoothingStrength
++		preferences.triggerHairThresholdPercentKey -> preferences.triggerHairThresholdPercent
++		preferences.triggerRapidFireRateKey -> preferences.triggerRapidFireRate
++		else -> defValue
++	}
++
++	override fun putInt(key: String?, value: Int)
++	{
++		when(key)
++		{
++			preferences.triggerDeadzonePercentKey -> preferences.triggerDeadzonePercent = value
++			preferences.triggerReleaseSmoothingStrengthKey -> preferences.triggerReleaseSmoothingStrength = value
++			preferences.triggerHairThresholdPercentKey -> preferences.triggerHairThresholdPercent = value
++			preferences.triggerRapidFireRateKey -> preferences.triggerRapidFireRate = value
+ 		}
+ 	}
+ 
+@@ -44,6 +79,7 @@
+ 		preferences.fpsKey -> preferences.fps.value
+ 		preferences.bitrateKey -> preferences.bitrate?.toString() ?: ""
+ 		preferences.codecKey -> preferences.codec.value
++		preferences.triggerCurvePresetKey -> preferences.triggerCurvePreset
+ 		else -> defValue
+ 	}
+ 
+@@ -66,6 +102,12 @@
+ 			{
+ 				val codec = Preferences.Codec.values().firstOrNull { it.value == value } ?: return
+ 				preferences.codec = codec
++			}
++			preferences.triggerCurvePresetKey ->
++			{
++				if(value == null)
++					return
++				preferences.triggerCurvePreset = value
+ 			}
+ 		}
+ 	}
+@@ -97,6 +139,25 @@
+ 		viewModel.registeredHostsCount.observe(this, Observer {
+ 			registeredHostsPreference?.summary = getString(R.string.preferences_registered_hosts_summary, it)
+ 		})
++
++		// Calibration captured max shown in the toggle summary;
++		// reset forgets it (back to stock 255 = 100%).
++		val calibrationPreference = preferenceScreen.findPreference<Preference>(preferences.triggerCalibrationEnabledKey)
++		fun updateCalibrationSummary()
++		{
++			val l2Percent = preferences.triggerCalibrationL2Max * 100 / 255
++			val r2Percent = preferences.triggerCalibrationR2Max * 100 / 255
++			calibrationPreference?.summary =
++				getString(R.string.preferences_trigger_calibration_enabled_summary) +
++					"\nCaptured max: L2 $l2Percent%, R2 $r2Percent%"
++		}
++		updateCalibrationSummary()
++		preferenceScreen.findPreference<Preference>("trigger_calibration_reset")?.setOnPreferenceClickListener {
++			preferences.triggerCalibrationL2Max = 255
++			preferences.triggerCalibrationR2Max = 255
++			updateCalibrationSummary()
++			true
++		}
+ 
+ 		preferenceScreen.findPreference<Preference>(getString(R.string.preferences_export_settings_key))?.setOnPreferenceClickListener { exportSettings(); true }
+ 		preferenceScreen.findPreference<Preference>(getString(R.string.preferences_import_settings_key))?.setOnPreferenceClickListener { importSettings(); true }
+--- a/android/app/src/main/java/com/metallic/chiaki/stream/StreamActivity.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/stream/StreamActivity.kt
+@@ -51,6 +51,16 @@
+ 	// routed to the game instead of moving a phone cursor).
+ 	private var pointerCaptureWanted = false
+ 
++	// Live raw->output trigger % + calibration countdown refresh.
++	private val statusHandler = Handler(Looper.getMainLooper())
++	private val statusRefreshRunnable = object: Runnable {
++		override fun run()
++		{
++			updateStatus()
++			statusHandler.postDelayed(this, 250)
++		}
++	}
++
+ 	private fun setupPointerCapture()
+ 	{
+ 		binding.root.isFocusable = true
+@@ -102,6 +112,17 @@
+ 				getString(R.string.controller_only_touchpad_seen,
+ 					input.touchpadMoveCount, input.touchpadClickCount,
+ 					input.lastTouchX, input.lastTouchY)
++			binding.triggerModsText.text = input.triggerModsSummary
++			binding.triggersText.text = getString(R.string.controller_only_triggers,
++				input.rawL2Percent, input.outL2Percent,
++				input.rawR2Percent, input.outR2Percent)
++			binding.calibrationText.text = when
++			{
++				input.isCalibrating ->
++					getString(R.string.controller_only_calibrating, input.calibrationSecondsLeft)
++				input.calibrationResultText != null -> input.calibrationResultText
++				else -> ""
++			}
+ 		}
+ 		catch(t: Throwable)
+ 		{
+@@ -150,6 +171,10 @@
+ 		binding.disconnectButton.setOnClickListener {
+ 			viewModel.session.shutdown()
+ 			finish()
++		}
++		binding.calibrateButton.setOnClickListener {
++			viewModel.input.startTriggerCalibration()
++			updateStatus()
+ 		}
+ 
+ 		viewModel.session.onDiagnostics = {
+@@ -183,11 +208,14 @@
+ 		requestPointerCapture()
+ 		viewModel.session.resume()
+ 		updateStatus()
++		statusHandler.removeCallbacks(statusRefreshRunnable)
++		statusHandler.postDelayed(statusRefreshRunnable, 250)
+ 	}
+ 
+ 	override fun onPause()
+ 	{
+ 		super.onPause()
++		statusHandler.removeCallbacks(statusRefreshRunnable)
+ 		pointerCaptureWanted = false
+ 		if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+ 			binding.root.releasePointerCapture()
+--- a/android/app/src/main/res/layout/activity_stream.xml
++++ b/android/app/src/main/res/layout/activity_stream.xml
+@@ -62,6 +62,34 @@
+             android:textSize="16sp" />
+ 
+         <TextView
++            android:id="@+id/triggerModsText"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="12dp"
++            android:gravity="center"
++            android:text="@string/controller_only_trigger_mods_off"
++            android:textColor="#B0B0B0"
++            android:textSize="14sp" />
++
++        <TextView
++            android:id="@+id/triggersText"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="8dp"
++            android:gravity="center"
++            android:textColor="#FFFFFF"
++            android:textSize="16sp" />
++
++        <TextView
++            android:id="@+id/calibrationText"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="8dp"
++            android:gravity="center"
++            android:textColor="#B0B0B0"
++            android:textSize="14sp" />
++
++        <TextView
+             android:id="@+id/versionText"
+             android:layout_width="match_parent"
+             android:layout_height="wrap_content"
+@@ -78,6 +106,14 @@
+             android:layout_marginTop="20dp" />
+ 
+         <Button
++            android:id="@+id/calibrateButton"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_gravity="center_horizontal"
++            android:layout_marginTop="16dp"
++            android:text="@string/controller_only_calibrate" />
++
++        <Button
+             android:id="@+id/disconnectButton"
+             android:layout_width="wrap_content"
+             android:layout_height="wrap_content"
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -121,7 +121,61 @@
+     <string name="preferences_fps_key">stream_fps</string>
+     <string name="preferences_bitrate_key">stream_bitrate</string>
+     <string name="preferences_codec_key">stream_codec</string>
++    <string name="preferences_category_title_trigger_mods">Adaptor controller mod — triggers</string>
++    <string name="preferences_trigger_mods_order_summary">Order: calibration → deadzone/curve → hair override → release smoothing → rapid fire. All default off = stock.</string>
++    <string name="preferences_trigger_calibration_enabled_title">Trigger calibration</string>
++    <string name="preferences_trigger_calibration_enabled_summary">Map each trigger\'s real max pull to 100% (fixes triggers that don\'t fully register). Capture on the black status screen: Calibrate triggers button, squeeze L2+R2 fully a few times.</string>
++    <string name="preferences_trigger_calibration_reset_title">Reset calibration</string>
++    <string name="preferences_trigger_calibration_reset_summary">Forget captured max, back to stock 100%</string>
++    <string name="preferences_trigger_deadzone_curve_enabled_title">Deadzone + curve</string>
++    <string name="preferences_trigger_deadzone_curve_enabled_summary">Shape the pull. Slow ramp = finer mid-range for holding a zone; fast ramp = reaches full sooner</string>
++    <string name="preferences_trigger_deadzone_percent_title">Inner deadzone %</string>
++    <string name="preferences_trigger_deadzone_percent_summary">Pull below this % counts as 0</string>
++    <string name="preferences_trigger_curve_preset_title">Curve</string>
++    <string name="preferences_trigger_release_smoothing_enabled_title">Release smoothing</string>
++    <string name="preferences_trigger_release_smoothing_enabled_summary">Slow let-go glides down evenly instead of dropping in jumps. Full release still snaps to 0</string>
++    <string name="preferences_trigger_release_smoothing_strength_title">Release smoothing strength</string>
++    <string name="preferences_trigger_release_smoothing_strength_summary">Higher = slower, smoother glide down</string>
++    <string name="preferences_trigger_hair_l2_enabled_title">Hair trigger L2</string>
++    <string name="preferences_trigger_hair_l2_enabled_summary">Slight press = full aim. Overrides calibration/curve for L2</string>
++    <string name="preferences_trigger_hair_r2_enabled_title">Hair trigger R2</string>
++    <string name="preferences_trigger_hair_r2_enabled_summary">Slight press = full fire. Overrides calibration/curve for R2</string>
++    <string name="preferences_trigger_hair_threshold_percent_title">Hair threshold %</string>
++    <string name="preferences_trigger_hair_threshold_percent_summary">Pull % where hair triggers snap to full</string>
++    <string name="preferences_trigger_rapid_fire_enabled_title">Rapid fire (offline/story only)</string>
++    <string name="preferences_trigger_rapid_fire_enabled_summary">Hold R2 while aiming (L2 held) to auto-tap. Hip-fire stays normal. Offline/story only — never online</string>
++    <string name="preferences_trigger_rapid_fire_rate_title">Rapid fire rate /sec</string>
++    <string name="preferences_trigger_rapid_fire_rate_summary">Shots per second while aiming and holding R2</string>
++    <string-array name="preferences_trigger_curve_entries">
++        <item>Linear</item>
++        <item>Fast ramp</item>
++        <item>Slow ramp (zone holding)</item>
++    </string-array>
++    <string-array name="preferences_trigger_curve_values">
++        <item>linear</item>
++        <item>fast</item>
++        <item>slow</item>
++    </string-array>
++    <string name="preferences_trigger_calibration_enabled_key">trigger_calibration_enabled</string>
++    <string name="preferences_trigger_calibration_l2_max_key">trigger_calibration_l2_max</string>
++    <string name="preferences_trigger_calibration_r2_max_key">trigger_calibration_r2_max</string>
++    <string name="preferences_trigger_deadzone_curve_enabled_key">trigger_deadzone_curve_enabled</string>
++    <string name="preferences_trigger_deadzone_percent_key">trigger_deadzone_percent</string>
++    <string name="preferences_trigger_curve_preset_key">trigger_curve_preset</string>
++    <string name="preferences_trigger_release_smoothing_enabled_key">trigger_release_smoothing_enabled</string>
++    <string name="preferences_trigger_release_smoothing_strength_key">trigger_release_smoothing_strength</string>
++    <string name="preferences_trigger_hair_l2_enabled_key">trigger_hair_l2_enabled</string>
++    <string name="preferences_trigger_hair_r2_enabled_key">trigger_hair_r2_enabled</string>
++    <string name="preferences_trigger_hair_threshold_percent_key">trigger_hair_threshold_percent</string>
++    <string name="preferences_trigger_rapid_fire_enabled_key">trigger_rapid_fire_enabled</string>
++    <string name="preferences_trigger_rapid_fire_rate_key">trigger_rapid_fire_rate</string>
+     <string name="controller_only_title">Controller adaptor — play on your TV</string>
++    <string name="controller_only_trigger_mods_off">Trigger mods: off (stock)</string>
++    <string name="controller_only_triggers">L2 raw %1$d%% → out %2$d%%   R2 raw %3$d%% → out %4$d%%</string>
++    <string name="controller_only_calibrate">Calibrate triggers</string>
++    <string name="controller_only_calibrating">Squeeze L2 + R2 fully a few times… %1$ds (triggers paused)</string>
++    <string name="controller_only_calibration_result">Calibration: L2 max %1$d%%, R2 max %2$d%%</string>
++    <string name="controller_only_calibration_rejected">Calibration not saved — squeeze harder (max seen L2 %1$d%%, R2 %2$d%%, need 30%%+)</string>
+     <string name="controller_only_connecting">Connecting to PS5…</string>
+     <string name="controller_only_connected">Connected — controller is live on the PS5</string>
+     <string name="controller_only_disconnected">Disconnected</string>
+--- a/android/app/src/main/res/xml/preferences.xml
++++ b/android/app/src/main/res/xml/preferences.xml
+@@ -42,6 +42,111 @@
+     </PreferenceCategory>
+ 
+     <PreferenceCategory
++        app:key="category_trigger_mods"
++        app:title="@string/preferences_category_title_trigger_mods">
++        <Preference
++            app:key="trigger_mods_order"
++            app:summary="@string/preferences_trigger_mods_order_summary"
++            app:selectable="false" />
++
++        <SwitchPreference
++            app:key="@string/preferences_trigger_calibration_enabled_key"
++            app:title="@string/preferences_trigger_calibration_enabled_title"
++            app:summary="@string/preferences_trigger_calibration_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++
++        <Preference
++            app:key="trigger_calibration_reset"
++            app:title="@string/preferences_trigger_calibration_reset_title"
++            app:summary="@string/preferences_trigger_calibration_reset_summary"
++            app:icon="@drawable/ic_gamepad" />
++
++        <SwitchPreference
++            app:key="@string/preferences_trigger_deadzone_curve_enabled_key"
++            app:title="@string/preferences_trigger_deadzone_curve_enabled_title"
++            app:summary="@string/preferences_trigger_deadzone_curve_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++
++        <SeekBarPreference
++            app:key="@string/preferences_trigger_deadzone_percent_key"
++            app:title="@string/preferences_trigger_deadzone_percent_title"
++            app:summary="@string/preferences_trigger_deadzone_percent_summary"
++            app:min="0"
++            android:max="30"
++            app:defaultValue="5"
++            app:showSeekBarValue="true"
++            app:icon="@drawable/ic_gamepad" />
++
++        <ListPreference
++            app:key="@string/preferences_trigger_curve_preset_key"
++            app:title="@string/preferences_trigger_curve_preset_title"
++            app:entries="@array/preferences_trigger_curve_entries"
++            app:entryValues="@array/preferences_trigger_curve_values"
++            app:defaultValue="slow"
++            app:icon="@drawable/ic_gamepad" />
++
++        <SwitchPreference
++            app:key="@string/preferences_trigger_release_smoothing_enabled_key"
++            app:title="@string/preferences_trigger_release_smoothing_enabled_title"
++            app:summary="@string/preferences_trigger_release_smoothing_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++
++        <SeekBarPreference
++            app:key="@string/preferences_trigger_release_smoothing_strength_key"
++            app:title="@string/preferences_trigger_release_smoothing_strength_title"
++            app:summary="@string/preferences_trigger_release_smoothing_strength_summary"
++            app:min="1"
++            android:max="10"
++            app:defaultValue="5"
++            app:showSeekBarValue="true"
++            app:icon="@drawable/ic_gamepad" />
++
++        <SwitchPreference
++            app:key="@string/preferences_trigger_hair_l2_enabled_key"
++            app:title="@string/preferences_trigger_hair_l2_enabled_title"
++            app:summary="@string/preferences_trigger_hair_l2_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++
++        <SwitchPreference
++            app:key="@string/preferences_trigger_hair_r2_enabled_key"
++            app:title="@string/preferences_trigger_hair_r2_enabled_title"
++            app:summary="@string/preferences_trigger_hair_r2_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++
++        <SeekBarPreference
++            app:key="@string/preferences_trigger_hair_threshold_percent_key"
++            app:title="@string/preferences_trigger_hair_threshold_percent_title"
++            app:summary="@string/preferences_trigger_hair_threshold_percent_summary"
++            app:min="5"
++            android:max="50"
++            app:defaultValue="10"
++            app:showSeekBarValue="true"
++            app:icon="@drawable/ic_gamepad" />
++
++        <SwitchPreference
++            app:key="@string/preferences_trigger_rapid_fire_enabled_key"
++            app:title="@string/preferences_trigger_rapid_fire_enabled_title"
++            app:summary="@string/preferences_trigger_rapid_fire_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++
++        <SeekBarPreference
++            app:key="@string/preferences_trigger_rapid_fire_rate_key"
++            app:title="@string/preferences_trigger_rapid_fire_rate_title"
++            app:summary="@string/preferences_trigger_rapid_fire_rate_summary"
++            app:min="5"
++            android:max="20"
++            app:defaultValue="10"
++            app:showSeekBarValue="true"
++            app:icon="@drawable/ic_gamepad" />
++    </PreferenceCategory>
++
++    <PreferenceCategory
+         app:key="category_export"
+         app:title="@string/preferences_category_title_export">
+         <Preference
