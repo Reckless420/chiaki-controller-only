@@ -1,0 +1,1062 @@
+# Patch 08 - Simple settings, Zen hidden in Advanced
+# (controller8)
+#
+# Ashton (2026-12-31): "Can you make the settings more
+# simple" then "Yeah i dont like the zen stuff, only my
+# mods" / "Keep Zen hidden in Advanced only" (scared by a
+# BO1 crash + ban risk). Two-tier settings:
+#
+# BASIC (top, always visible): ONLY his trigger mods -
+# calibration + reset, deadzone+curve, release smoothing,
+# hair L2/R2, rapid fire + rate slider + Aim + Share
+# switch, plain language,
+# and the "Show advanced settings" switch (default OFF).
+#
+# ADVANCED (hidden until that switch is on): trigger
+# fine-tuning (deadzone %, curve, smoothing strength,
+# hair threshold) and ALL aim/recoil (Zen) mods -
+# standard/step anti-recoil toggles + values, recoil on
+# the fly, Taylor/Batts/strafe/headshot/auto-aim toggles
+# + values. Credit + offline/story-only warning at top
+# of Advanced. Category shows/hides live in
+# SettingsFragment (PreferenceCategory.isVisible).
+#
+# Stream dropdown back to 6 switches (trigger mods only);
+# Zen switches removed from layout + StreamActivity.
+#
+# SAFETY GATE: while Show advanced is OFF,
+# Preferences.aimRecoilSettings() returns all-off
+# settings, so aim/recoil cannot run whatever toggles
+# were stored earlier (recoil on the fly was left ON in
+# controller7). That function is the engine's single
+# feed (connect, live reload, recoil-on-fly re-read).
+# Turning Advanced on restores stored states; Zen toggle
+# changes apply on next engine reload / reconnect.
+#
+# Nothing removed, no key changed: each preference exists
+# exactly once, all 56 stored mod keys keep DataStore
+# bindings, values persist while Advanced is hidden.
+# New keys: settings_show_advanced (default false) and
+# trigger_rapid_fire_aim_share_switch_enabled (default
+# true, below).
+#
+# AIM + SHARE RAPID-FIRE SWITCH (Ashton: aim in and tap
+# Share, cut the input while aiming so the PS share menu
+# never opens; rapid 10/s feels best, already default).
+# Basic toggle "Aim + Share switches rapid fire" default
+# ON. While rapid fire is on, pressing Share while aiming
+# (raw L2 >= 10%) arms/disarms rapid fire, edge-triggered
+# + 200ms debounce, that press consumed (no PS share
+# menu, latched until release so dropping L2 mid-hold
+# cannot leak it). Share without ADS = normal share;
+# Cross/jump fully stock. DS4 Share reaches the app via
+# stock KeyEvent.KEYCODE_BUTTON_SELECT ->
+# ControllerState.BUTTON_SHARE mapping. Starts DISARMED
+# every connect; reset on disconnect/pause/controller
+# disconnect; dropdown flips keep armed state unless rapid
+# or the switch is turned off. Fires only armed + L2 + R2;
+# disarm mid-fire returns normal held R2 at once. Status
+# line shows ARMED/DISARMED, phone buzzes (two short =
+# armed, one long = disarmed), session log records it.
+# Feature toggle off = old always-on-while-aiming.
+# Version 1.10.1-controller8, versionCode 19.
+#
+# Apply after patches 01+02+03+04+05+06+07, from repo root.
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -28,8 +28,8 @@
+         applicationId "com.metallic.chiaki.controller"
+         minSdk 24
+         targetSdk 35
+-        versionCode 18
+-        versionName "$chiakiVersion-controller7"
++        versionCode 19
++        versionName "$chiakiVersion-controller8"
+         // Patch 06: explicit ABIs, arm64-v8a first (S25+).
+         // Stock relied on the AGP default set; if the built
+         // APK ever lacked the arm64 native library the app
+--- a/android/app/src/main/java/com/metallic/chiaki/common/Preferences.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/common/Preferences.kt
+@@ -82,6 +82,14 @@
+ 	var logVerbose
+ 		get() = sharedPreferences.getBoolean(logVerboseKey, false)
+ 		set(value) { sharedPreferences.edit().putBoolean(logVerboseKey, value).apply() }
++
++	// Patch 08: two-tier settings. Default false = Basic
++	// only, Advanced category hidden. UI-only preference;
++	// hiding Advanced never changes any mod value.
++	val settingsShowAdvancedKey get() = resources.getString(R.string.preferences_settings_show_advanced_key)
++	var settingsShowAdvanced
++		get() = sharedPreferences.getBoolean(settingsShowAdvancedKey, false)
++		set(value) { sharedPreferences.edit().putBoolean(settingsShowAdvancedKey, value).apply() }
+ 
+ 	val swapCrossMoonKey get() = resources.getString(R.string.preferences_swap_cross_moon_key)
+ 	var swapCrossMoon
+@@ -179,6 +187,14 @@
+ 	var triggerRapidFireRate
+ 		get() = sharedPreferences.getInt(triggerRapidFireRateKey, 10).coerceIn(5, 20)
+ 		set(value) { sharedPreferences.edit().putInt(triggerRapidFireRateKey, value.coerceIn(5, 20)).apply() }
++	// Patch 08: Aim + Share arms/disarms rapid fire in game so
++	// other guns stay normal. Default ON; rapid fire itself
++	// still defaults off, and armed state is never stored —
++	// every connect starts disarmed.
++	val triggerRapidFireAimShareSwitchEnabledKey get() = resources.getString(R.string.preferences_trigger_rapid_fire_aim_share_switch_enabled_key)
++	var triggerRapidFireAimShareSwitchEnabled
++		get() = sharedPreferences.getBoolean(triggerRapidFireAimShareSwitchEnabledKey, true)
++		set(value) { sharedPreferences.edit().putBoolean(triggerRapidFireAimShareSwitchEnabledKey, value).apply() }
+ 
+ 	fun triggerSettings() = com.metallic.chiaki.session.TriggerSettings(
+ 		calibrationEnabled = triggerCalibrationEnabled,
+@@ -193,7 +209,8 @@
+ 		hairR2Enabled = triggerHairR2Enabled,
+ 		hairThresholdPercent = triggerHairThresholdPercent,
+ 		rapidFireEnabled = triggerRapidFireEnabled,
+-		rapidFireRate = triggerRapidFireRate
++		rapidFireRate = triggerRapidFireRate,
++		rapidFireAimShareSwitchEnabled = triggerRapidFireAimShareSwitchEnabled
+ 	)
+ 
+ 	// Adaptor controller mod: aim assist + anti-recoil
+@@ -378,7 +395,22 @@
+ 		get() = sharedPreferences.getBoolean(aimAutoAimEnabledKey, false)
+ 		set(value) { sharedPreferences.edit().putBoolean(aimAutoAimEnabledKey, value).apply() }
+ 
+-	fun aimRecoilSettings() = com.metallic.chiaki.session.AimRecoilSettings(
++	// Patch 08 safety gate: aim/recoil (Zen) mods only run
++	// while "Show advanced settings" is ON. Ashton: "i dont
++	// like the zen stuff, only my mods" — with Advanced
++	// hidden (default) the engine gets all-off settings no
++	// matter what toggles were stored earlier (e.g. recoil
++	// on the fly left on in controller7), so nothing Zen
++	// can silently stay active in normal/online use.
++	// Turning Advanced back on restores the stored states.
++	// This is the single feed for the engine (connect,
++	// live reload, recoil-on-fly re-read), so gating here
++	// gates everywhere. Stored values are untouched.
++	fun aimRecoilSettings(): com.metallic.chiaki.session.AimRecoilSettings
++	{
++		if(!settingsShowAdvanced)
++			return com.metallic.chiaki.session.AimRecoilSettings()
++		return com.metallic.chiaki.session.AimRecoilSettings(
+ 		standardArEnabled = aimStandardArEnabled,
+ 		standardArVertical = aimStandardArVertical,
+ 		standardArHorizontal = aimStandardArHorizontal,
+@@ -423,7 +455,8 @@
+ 		headshotStrength = aimHeadshotStrength,
+ 		headshotHoldTime = aimHeadshotHoldTime,
+ 		autoAimEnabled = aimAutoAimEnabled
+-	)
++		)
++	}
+ 
+ 	// Controller-only adaptor: the stream profile is FORCED, not
+ 	// a setting. Remote Play still negotiates a video stream
+--- a/android/app/src/main/java/com/metallic/chiaki/session/StreamInput.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/session/StreamInput.kt
+@@ -4,9 +4,12 @@
+ 
+ import android.content.Context
+ import android.hardware.input.InputManager
++import android.os.Build
+ import android.os.Handler
+ import android.os.Looper
+ import android.os.SystemClock
++import android.os.VibrationEffect
++import android.os.Vibrator
+ import android.util.Log
+ import android.view.*
+ import androidx.lifecycle.Lifecycle
+@@ -74,6 +77,16 @@
+ 	private var lastRawR2 = 0
+ 	private var prevButtons = 0U
+ 
++	// Patch 08 rapid-fire Aim + Share switch state.
++	// prevShare starts true ("unknown") so a Share already
++	// held at connect/clear cannot toggle until it has been
++	// released and pressed fresh. shareConsumed latches a
++	// consumed ADS press until physical release, so letting
++	// go of L2 mid-hold cannot leak the PS share menu.
++	private var prevShare = true
++	private var shareConsumed = false
++	private var lastRapidToggleMs = 0L
++
+ 	// PS5 rumble level from session events, script scale
+ 	// 0..100 (max of left/right, UByte 0..255 converted).
+ 	fun setRumble(left: Int, right: Int)
+@@ -89,11 +102,17 @@
+ 	// input, then resend from the current physical state.
+ 	fun reloadTriggerSettings()
+ 	{
++		val wasRapidArmed = triggerEngine.rapidArmed
+ 		triggerEngine.settings = preferences.triggerSettings()
+-		triggerEngine.reset()
++		// Keep armed state across unrelated dropdown flips;
++		// turning rapid fire or the Aim + Share switch off
++		// disarms (master switch wins).
++		triggerEngine.reset(keepRapidArmed = wasRapidArmed &&
++			triggerEngine.settings.rapidFireEnabled &&
++			triggerEngine.settings.rapidFireAimShareSwitchEnabled)
+ 		aimRecoilEngine.settings = preferences.aimRecoilSettings()
+ 		aimRecoilEngine.reset()
+-		diag("TriggerMods toggles changed live: ${triggerEngine.settings.activeSummary()}")
++		diag("TriggerMods toggles changed live: ${triggerEngine.settings.activeSummary(triggerEngine.rapidArmed)}")
+ 		diag("AimRecoilMods toggles changed live: ${aimRecoilEngine.settings.activeSummary()}")
+ 		controllerStateUpdated()
+ 	}
+@@ -101,8 +120,71 @@
+ 	val triggerModsSummary: String get()
+ 	{
+ 		val aim = aimRecoilEngine.settings.activeSummary()
+-		return if(aim.isEmpty()) triggerEngine.settings.activeSummary()
+-			else triggerEngine.settings.activeSummary() + " | Aim/recoil: " + aim
++		val trigger = triggerEngine.settings.activeSummary(triggerEngine.rapidArmed)
++		return if(aim.isEmpty()) trigger
++			else trigger + " | Aim/recoil: " + aim
++	}
++
++	// Patch 08: Aim + Share rapid-fire switch. Returns true
++	// when Share must be suppressed from the state sent to
++	// the PS5. Toggle only on a fresh Share press edge while
++	// aiming (raw L2 >= 10%), rapid fire on, feature on.
++	// Share without ADS is normal share, passed through;
++	// holding Share then aiming does not toggle (no edge).
++	private fun handleRapidShareSwitch(buttons: UInt, rawL2: Int): Boolean
++	{
++		val shareHeld = buttons and ControllerState.BUTTON_SHARE != 0U
++		if(!shareHeld)
++		{
++			prevShare = false
++			shareConsumed = false
++			return false
++		}
++		val edge = !prevShare
++		prevShare = true
++		if(shareConsumed)
++			return true
++		val adsHeld = TriggerSettings.percent(rawL2) >= TriggerModEngine.RAPID_GATE_PERCENT
++		if(!edge || !adsHeld ||
++			!triggerEngine.settings.rapidFireEnabled ||
++			!triggerEngine.settings.rapidFireAimShareSwitchEnabled)
++			return false
++		// ADS-context press: consumed (no PS share menu), latched
++		// until release. Debounce only guards hat/button
++		// bounce double-edges; hold never repeat-toggles
++		// because edge is required.
++		shareConsumed = true
++		val nowMs = SystemClock.elapsedRealtime()
++		if(nowMs - lastRapidToggleMs >= 200)
++		{
++			lastRapidToggleMs = nowMs
++			val armed = triggerEngine.toggleRapidArmed()
++			diag("TriggerMods rapid fire ${if(armed) "ARMED" else "DISARMED"} (Aim + Share)")
++			buzzRapidToggle(armed)
++		}
++		return true
++	}
++
++	// Phone buzz feedback: two short = ARMED, one long =
++	// DISARMED. Status line is the primary readout; buzz is
++	// best-effort and must never break input.
++	private fun buzzRapidToggle(armed: Boolean)
++	{
++		try
++		{
++			val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
++			val pattern = if(armed) longArrayOf(0, 60, 60, 60)
++				else longArrayOf(0, 160)
++			if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
++				vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
++			else
++				@Suppress("DEPRECATION")
++				vibrator.vibrate(pattern, -1)
++		}
++		catch(t: Throwable)
++		{
++			Log.w("ChiakiController", "rapid toggle buzz failed: ${t.message}")
++		}
+ 	}
+ 	val rawL2Percent: Int get() = TriggerSettings.percent(triggerEngine.rawL2)
+ 	val rawR2Percent: Int get() = TriggerSettings.percent(triggerEngine.rawR2)
+@@ -213,11 +295,23 @@
+ 		{
+ 			controllerState.l2State = 0U
+ 			controllerState.r2State = 0U
++			// Track Share so a press during calibration cannot
++			// toggle rapid fire the moment calibration ends.
++			prevShare = controllerState.buttons and ControllerState.BUTTON_SHARE != 0U
++			if(!prevShare)
++				shareConsumed = false
+ 		}
+ 		else
+ 		{
+ 			lastRawL2 = controllerState.l2State.toInt()
+ 			lastRawR2 = controllerState.r2State.toInt()
++			// Patch 08: Aim + Share switch runs before trigger
++			// shaping so arming/disarming applies to this very
++			// state send (disarm mid-fire returns normal R2
++			// at once, never stuck at a tap-phase 0).
++			if(handleRapidShareSwitch(controllerState.buttons, lastRawL2))
++				controllerState.buttons = controllerState.buttons and
++					ControllerState.BUTTON_SHARE.inv()
+ 			val shaped = triggerEngine.process(
+ 				lastRawL2, lastRawR2, SystemClock.elapsedRealtime())
+ 			controllerState.l2State = shaped.first.toUByte()
+@@ -490,11 +584,17 @@
+ 			lastMotionL2 = 0
+ 			lastMotionR2 = 0
+ 			cancelTriggerCalibration()
++			// Reset disarms rapid fire (disconnect/pause/
++			// controller disconnect): next connect starts
++			// DISARMED, other guns normal.
+ 			triggerEngine.reset()
+ 			aimRecoilEngine.reset()
+ 			lastRawL2 = 0
+ 			lastRawR2 = 0
+ 			prevButtons = 0U
++			prevShare = true
++			shareConsumed = false
++			lastRapidToggleMs = 0L
+ 			clearCapturedTouchpad()
+ 			controllerStateUpdated()
+ 		}
+--- a/android/app/src/main/java/com/metallic/chiaki/session/TriggerMods.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/session/TriggerMods.kt
+@@ -23,7 +23,9 @@
+  *   2. deadzone + curve
+  *   3. hair trigger override (per side; replaces 1+2 shaping)
+  *   4. release smoothing (slow let-go glides, full release snaps)
+- *   5. rapid fire taps the final R2 output (L2-held gate only)
++ *   5. rapid fire taps the final R2 output (L2-held gate only;
++ *      patch 08: optional Aim + Share in-game arm/disarm switch,
++ *      starts disarmed every connect, so other guns stay normal)
+  */
+ data class TriggerSettings(
+ 	val calibrationEnabled: Boolean = false,
+@@ -38,14 +40,19 @@
+ 	val hairR2Enabled: Boolean = false,
+ 	val hairThresholdPercent: Int = 10,
+ 	val rapidFireEnabled: Boolean = false,
+-	val rapidFireRate: Int = 10
++	val rapidFireRate: Int = 10,
++	// Patch 08: Aim (L2 held) + Share press arms/disarms
++	// rapid fire in game.
++	// Default ON (Ashton wants per-gun switching); rapid fire
++	// itself still defaults OFF above.
++	val rapidFireAimShareSwitchEnabled: Boolean = true
+ )
+ {
+ 	val anyEnabled: Boolean get() =
+ 		calibrationEnabled || deadzoneCurveEnabled || releaseSmoothingEnabled ||
+ 			hairL2Enabled || hairR2Enabled || rapidFireEnabled
+ 
+-	fun activeSummary(): String
++	fun activeSummary(rapidArmed: Boolean = false): String
+ 	{
+ 		if(!anyEnabled)
+ 			return "Trigger mods: off (stock)"
+@@ -61,7 +68,10 @@
+ 		if(hairR2Enabled)
+ 			parts.add("Hair R2")
+ 		if(rapidFireEnabled)
+-			parts.add("Rapid fire $rapidFireRate/s (aim only)")
++			parts.add(if(rapidFireAimShareSwitchEnabled)
++				"Rapid fire $rapidFireRate/s ${if(rapidArmed) "ARMED" else "DISARMED"} (Aim + Share switches, aim only)"
++			else
++				"Rapid fire $rapidFireRate/s (aim only)")
+ 		return "Trigger mods: " + parts.joinToString(", ")
+ 	}
+ 
+@@ -86,6 +96,26 @@
+ 		private set
+ 	var rapidActive = false
+ 		private set
++	// Patch 08 in-game arm state. Starts (and resets to)
++	// DISARMED: connect, disconnect, pause and controller
++	// disconnect all clear it, so rapid fire can never be
++	// silently live on a gun Ashton wants normal.
++	var rapidArmed = false
++		private set
++
++	/** Flip arm state (Aim + Share press). Disarming mid-fire
++	 *  clears the tap phase at once, so the next process()
++	 *  returns the normal held R2 — never stuck at 0. */
++	fun toggleRapidArmed(): Boolean
++	{
++		rapidArmed = !rapidArmed
++		if(!rapidArmed)
++		{
++			rapidActive = false
++			rapidStartMs = -1L
++		}
++		return rapidArmed
++	}
+ 
+ 	private class Side
+ 	{
+@@ -99,8 +129,15 @@
+ 	private var lastProcessMs = -1L
+ 	private var rapidStartMs = -1L
+ 
+-	fun reset()
+-	{
++	// keepRapidArmed is only for the dropdown live reload:
++	// flipping an unrelated toggle mid-session should not
++	// silently disarm rapid fire. Every other reset
++	// (connect state, calibration, clear/disconnect/pause)
++	// disarms.
++	fun reset(keepRapidArmed: Boolean = false)
++	{
++		if(!keepRapidArmed)
++			rapidArmed = false
+ 		sideL2.hairOn = false
+ 		sideR2.hairOn = false
+ 		sideL2.smooth = 0f
+@@ -159,8 +196,11 @@
+ 		// Rapid fire last: taps the final R2 output, only while
+ 		// aiming (L2 held) and R2 held. Hip-fire stays normal.
+ 		// Gate is on RAW pulls so release smoothing can never
+-		// keep it firing after the finger comes off.
++		// keep it firing after the finger comes off. Patch 08:
++		// with the Aim + Share switch on, it must also be ARMED
++		// (Aim + Share press in game); disarmed = normal gun.
+ 		val gate = settings.rapidFireEnabled &&
++			(!settings.rapidFireAimShareSwitchEnabled || rapidArmed) &&
+ 			TriggerSettings.percent(rawL2) >= RAPID_GATE_PERCENT &&
+ 			TriggerSettings.percent(rawR2) >= RAPID_GATE_PERCENT
+ 		if(gate)
+--- a/android/app/src/main/java/com/metallic/chiaki/settings/SettingsFragment.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/settings/SettingsFragment.kt
+@@ -26,6 +26,7 @@
+ 	override fun getBoolean(key: String?, defValue: Boolean) = when(key)
+ 	{
+ 		preferences.logVerboseKey -> preferences.logVerbose
++		preferences.settingsShowAdvancedKey -> preferences.settingsShowAdvanced
+ 		preferences.swapCrossMoonKey -> preferences.swapCrossMoon
+ 		preferences.rumbleEnabledKey -> preferences.rumbleEnabled
+ 		preferences.triggerCalibrationEnabledKey -> preferences.triggerCalibrationEnabled
+@@ -34,6 +35,7 @@
+ 		preferences.triggerHairL2EnabledKey -> preferences.triggerHairL2Enabled
+ 		preferences.triggerHairR2EnabledKey -> preferences.triggerHairR2Enabled
+ 		preferences.triggerRapidFireEnabledKey -> preferences.triggerRapidFireEnabled
++		preferences.triggerRapidFireAimShareSwitchEnabledKey -> preferences.triggerRapidFireAimShareSwitchEnabled
+ 		preferences.aimStandardArEnabledKey -> preferences.aimStandardArEnabled
+ 		preferences.aimStepArEnabledKey -> preferences.aimStepArEnabled
+ 		preferences.aimRecoilOnFlyEnabledKey -> preferences.aimRecoilOnFlyEnabled
+@@ -54,6 +56,7 @@
+ 		when(key)
+ 		{
+ 			preferences.logVerboseKey -> preferences.logVerbose = value
++			preferences.settingsShowAdvancedKey -> preferences.settingsShowAdvanced = value
+ 			preferences.swapCrossMoonKey -> preferences.swapCrossMoon = value
+ 			preferences.rumbleEnabledKey -> preferences.rumbleEnabled = value
+ 			preferences.triggerCalibrationEnabledKey -> preferences.triggerCalibrationEnabled = value
+@@ -62,6 +65,7 @@
+ 			preferences.triggerHairL2EnabledKey -> preferences.triggerHairL2Enabled = value
+ 			preferences.triggerHairR2EnabledKey -> preferences.triggerHairR2Enabled = value
+ 			preferences.triggerRapidFireEnabledKey -> preferences.triggerRapidFireEnabled = value
++			preferences.triggerRapidFireAimShareSwitchEnabledKey -> preferences.triggerRapidFireAimShareSwitchEnabled = value
+ 			preferences.aimStandardArEnabledKey -> preferences.aimStandardArEnabled = value
+ 			preferences.aimStepArEnabledKey -> preferences.aimStepArEnabled = value
+ 			preferences.aimRecoilOnFlyEnabledKey -> preferences.aimRecoilOnFlyEnabled = value
+@@ -292,6 +296,19 @@
+ 			true
+ 		}
+ 
++		// Patch 08: two-tier settings. Advanced category is
++		// hidden until "Show advanced settings" (in Basic) is
++		// on; flipping it shows/hides live, no restart. Every
++		// preference exists once with its original key, so
++		// hidden values persist untouched.
++		val advancedCategory = preferenceScreen.findPreference<PreferenceCategory>("category_advanced_mods")
++		advancedCategory?.isVisible = preferences.settingsShowAdvanced
++		preferenceScreen.findPreference<SwitchPreference>(preferences.settingsShowAdvancedKey)
++			?.setOnPreferenceChangeListener { _, newValue ->
++				advancedCategory?.isVisible = newValue as? Boolean ?: false
++				true
++			}
++
+ 		preferenceScreen.findPreference<Preference>(getString(R.string.preferences_export_settings_key))?.setOnPreferenceClickListener { exportSettings(); true }
+ 		preferenceScreen.findPreference<Preference>(getString(R.string.preferences_import_settings_key))?.setOnPreferenceClickListener { importSettings(); true }
+ 	}
+--- a/android/app/src/main/java/com/metallic/chiaki/stream/StreamActivity.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/stream/StreamActivity.kt
+@@ -135,7 +135,10 @@
+ 		}
+ 	}
+ 
+-	// Patch 03: trigger-mods dropdown on the stream screen.
++	// Patch 03/08: trigger-mods dropdown on the stream
++	// screen — Ashton's 6 trigger toggles only; aim/recoil
++	// (Zen) switches were removed in patch 08 (Advanced
++	// settings only, forced off while Advanced is hidden).
+ 	// On/off only — sliders/curve/reset stay in Settings. The
+ 	// switches write the SAME preference keys Settings uses
+ 	// (single source of truth, DataStore branches from patch
+@@ -162,31 +165,7 @@
+ 				{ value: Boolean -> preferences.triggerHairR2Enabled = value }),
+ 			Triple(binding.toggleRapidFire,
+ 				{ preferences.triggerRapidFireEnabled },
+-				{ value: Boolean -> preferences.triggerRapidFireEnabled = value }),
+-			Triple(binding.toggleStandardAr,
+-				{ preferences.aimStandardArEnabled },
+-				{ value: Boolean -> preferences.aimStandardArEnabled = value }),
+-			Triple(binding.toggleStepAr,
+-				{ preferences.aimStepArEnabled },
+-				{ value: Boolean -> preferences.aimStepArEnabled = value }),
+-			Triple(binding.toggleRecoilOnFly,
+-				{ preferences.aimRecoilOnFlyEnabled },
+-				{ value: Boolean -> preferences.aimRecoilOnFlyEnabled = value }),
+-			Triple(binding.toggleTaylor,
+-				{ preferences.aimTaylorEnabled },
+-				{ value: Boolean -> preferences.aimTaylorEnabled = value }),
+-			Triple(binding.toggleBatts,
+-				{ preferences.aimBattsEnabled },
+-				{ value: Boolean -> preferences.aimBattsEnabled = value }),
+-			Triple(binding.toggleStrafe,
+-				{ preferences.aimStrafeEnabled },
+-				{ value: Boolean -> preferences.aimStrafeEnabled = value }),
+-			Triple(binding.toggleHeadshot,
+-				{ preferences.aimHeadshotEnabled },
+-				{ value: Boolean -> preferences.aimHeadshotEnabled = value }),
+-			Triple(binding.toggleAutoAim,
+-				{ preferences.aimAutoAimEnabled },
+-				{ value: Boolean -> preferences.aimAutoAimEnabled = value })
++				{ value: Boolean -> preferences.triggerRapidFireEnabled = value })
+ 		)
+ 		for((switch, _, write) in toggles)
+ 		{
+--- a/android/app/src/main/res/layout/activity_stream.xml
++++ b/android/app/src/main/res/layout/activity_stream.xml
+@@ -253,94 +253,6 @@
+                     android:textSize="16sp" />
+ 
+ 
+-                <androidx.appcompat.widget.SwitchCompat
+-                    android:id="@+id/toggleStandardAr"
+-                    android:layout_width="match_parent"
+-                    android:layout_height="wrap_content"
+-                    android:focusable="false"
+-                    android:focusableInTouchMode="false"
+-                    android:minHeight="56dp"
+-                    android:text="@string/preferences_aim_standard_ar_enabled_title"
+-                    android:textColor="#FFFFFF"
+-                    android:textSize="16sp" />
+-
+-                <androidx.appcompat.widget.SwitchCompat
+-                    android:id="@+id/toggleStepAr"
+-                    android:layout_width="match_parent"
+-                    android:layout_height="wrap_content"
+-                    android:focusable="false"
+-                    android:focusableInTouchMode="false"
+-                    android:minHeight="56dp"
+-                    android:text="@string/preferences_aim_step_ar_enabled_title"
+-                    android:textColor="#FFFFFF"
+-                    android:textSize="16sp" />
+-
+-                <androidx.appcompat.widget.SwitchCompat
+-                    android:id="@+id/toggleRecoilOnFly"
+-                    android:layout_width="match_parent"
+-                    android:layout_height="wrap_content"
+-                    android:focusable="false"
+-                    android:focusableInTouchMode="false"
+-                    android:minHeight="56dp"
+-                    android:text="@string/preferences_aim_recoil_on_fly_enabled_title"
+-                    android:textColor="#FFFFFF"
+-                    android:textSize="16sp" />
+-
+-                <androidx.appcompat.widget.SwitchCompat
+-                    android:id="@+id/toggleTaylor"
+-                    android:layout_width="match_parent"
+-                    android:layout_height="wrap_content"
+-                    android:focusable="false"
+-                    android:focusableInTouchMode="false"
+-                    android:minHeight="56dp"
+-                    android:text="@string/preferences_aim_taylor_enabled_title"
+-                    android:textColor="#FFFFFF"
+-                    android:textSize="16sp" />
+-
+-                <androidx.appcompat.widget.SwitchCompat
+-                    android:id="@+id/toggleBatts"
+-                    android:layout_width="match_parent"
+-                    android:layout_height="wrap_content"
+-                    android:focusable="false"
+-                    android:focusableInTouchMode="false"
+-                    android:minHeight="56dp"
+-                    android:text="@string/preferences_aim_batts_enabled_title"
+-                    android:textColor="#FFFFFF"
+-                    android:textSize="16sp" />
+-
+-                <androidx.appcompat.widget.SwitchCompat
+-                    android:id="@+id/toggleStrafe"
+-                    android:layout_width="match_parent"
+-                    android:layout_height="wrap_content"
+-                    android:focusable="false"
+-                    android:focusableInTouchMode="false"
+-                    android:minHeight="56dp"
+-                    android:text="@string/preferences_aim_strafe_enabled_title"
+-                    android:textColor="#FFFFFF"
+-                    android:textSize="16sp" />
+-
+-                <androidx.appcompat.widget.SwitchCompat
+-                    android:id="@+id/toggleHeadshot"
+-                    android:layout_width="match_parent"
+-                    android:layout_height="wrap_content"
+-                    android:focusable="false"
+-                    android:focusableInTouchMode="false"
+-                    android:minHeight="56dp"
+-                    android:text="@string/preferences_aim_headshot_enabled_title"
+-                    android:textColor="#FFFFFF"
+-                    android:textSize="16sp" />
+-
+-                <androidx.appcompat.widget.SwitchCompat
+-                    android:id="@+id/toggleAutoAim"
+-                    android:layout_width="match_parent"
+-                    android:layout_height="wrap_content"
+-                    android:focusable="false"
+-                    android:focusableInTouchMode="false"
+-                    android:minHeight="56dp"
+-                    android:text="@string/preferences_aim_auto_aim_enabled_title"
+-                    android:textColor="#FFFFFF"
+-                    android:textSize="16sp" />
+-
+                 <Button
+                     android:id="@+id/triggerModsCloseButton"
+                     android:layout_width="match_parent"
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -124,28 +124,30 @@
+     <string name="preferences_category_title_trigger_mods">Adaptor controller mod — triggers</string>
+     <string name="preferences_trigger_mods_order_summary">Order: calibration → deadzone/curve → hair override → release smoothing → rapid fire. All default off = stock.</string>
+     <string name="preferences_trigger_calibration_enabled_title">Trigger calibration</string>
+-    <string name="preferences_trigger_calibration_enabled_summary">Map each trigger\'s real max pull to 100% (fixes triggers that don\'t fully register). Capture on the black status screen: Calibrate triggers button, squeeze L2+R2 fully a few times.</string>
++    <string name="preferences_trigger_calibration_enabled_summary">Fixes triggers that don\'t fully register: your hardest pull counts as 100%. Set up on the black screen: Calibrate triggers, squeeze L2+R2 hard a few times.</string>
+     <string name="preferences_trigger_calibration_reset_title">Reset calibration</string>
+-    <string name="preferences_trigger_calibration_reset_summary">Forget captured max, back to stock 100%</string>
++    <string name="preferences_trigger_calibration_reset_summary">Forget calibration, back to normal triggers</string>
+     <string name="preferences_trigger_deadzone_curve_enabled_title">Deadzone + curve</string>
+-    <string name="preferences_trigger_deadzone_curve_enabled_summary">Shape the pull. Slow ramp = finer mid-range for holding a zone; fast ramp = reaches full sooner</string>
++    <string name="preferences_trigger_deadzone_curve_enabled_summary">Changes how the trigger pull feels (fine mid-range for holding a zone). Sliders in Advanced</string>
+     <string name="preferences_trigger_deadzone_percent_title">Inner deadzone %</string>
+     <string name="preferences_trigger_deadzone_percent_summary">Pull below this % counts as 0</string>
+     <string name="preferences_trigger_curve_preset_title">Curve</string>
+     <string name="preferences_trigger_release_smoothing_enabled_title">Release smoothing</string>
+-    <string name="preferences_trigger_release_smoothing_enabled_summary">Slow let-go glides down evenly instead of dropping in jumps. Full release still snaps to 0</string>
++    <string name="preferences_trigger_release_smoothing_enabled_summary">Slow let-go glides evenly instead of jumping (GTA workout). Strength in Advanced</string>
+     <string name="preferences_trigger_release_smoothing_strength_title">Release smoothing strength</string>
+     <string name="preferences_trigger_release_smoothing_strength_summary">Higher = slower, smoother glide down</string>
+     <string name="preferences_trigger_hair_l2_enabled_title">Hair trigger L2</string>
+-    <string name="preferences_trigger_hair_l2_enabled_summary">Slight press = full aim. Overrides calibration/curve for L2</string>
++    <string name="preferences_trigger_hair_l2_enabled_summary">Tiny press = full aim. Good for shooters, bad for driving</string>
+     <string name="preferences_trigger_hair_r2_enabled_title">Hair trigger R2</string>
+-    <string name="preferences_trigger_hair_r2_enabled_summary">Slight press = full fire. Overrides calibration/curve for R2</string>
++    <string name="preferences_trigger_hair_r2_enabled_summary">Tiny press = full fire. Good for shooters, bad for driving</string>
+     <string name="preferences_trigger_hair_threshold_percent_title">Hair threshold %</string>
+     <string name="preferences_trigger_hair_threshold_percent_summary">Pull % where hair triggers snap to full</string>
+     <string name="preferences_trigger_rapid_fire_enabled_title">Rapid fire (offline/story only)</string>
+-    <string name="preferences_trigger_rapid_fire_enabled_summary">Hold R2 while aiming (L2 held) to auto-tap. Hip-fire stays normal. Offline/story only — never online</string>
++    <string name="preferences_trigger_rapid_fire_enabled_summary">Hold R2 while aiming (L2 held) and it taps fire for you. Hip-fire stays normal. Offline/story only</string>
+     <string name="preferences_trigger_rapid_fire_rate_title">Rapid fire rate /sec</string>
+-    <string name="preferences_trigger_rapid_fire_rate_summary">Shots per second while aiming and holding R2</string>
++    <string name="preferences_trigger_rapid_fire_rate_summary">Shots per second</string>
++    <string name="preferences_trigger_rapid_fire_aim_share_switch_enabled_title">Aim + Share switches rapid fire</string>
++    <string name="preferences_trigger_rapid_fire_aim_share_switch_enabled_summary">While aiming, tap Share to turn rapid fire on/off for each gun. Starts off every connect. Share is blocked while aiming so the PS menu won't open.</string>
+     <string-array name="preferences_trigger_curve_entries">
+         <item>Linear</item>
+         <item>Fast ramp</item>
+@@ -169,16 +171,17 @@
+     <string name="preferences_trigger_hair_threshold_percent_key">trigger_hair_threshold_percent</string>
+     <string name="preferences_trigger_rapid_fire_enabled_key">trigger_rapid_fire_enabled</string>
+     <string name="preferences_trigger_rapid_fire_rate_key">trigger_rapid_fire_rate</string>
++    <string name="preferences_trigger_rapid_fire_aim_share_switch_enabled_key">trigger_rapid_fire_aim_share_switch_enabled</string>
+     <string name="preferences_category_title_aim_recoil">Adaptor controller mod — aim assist + anti-recoil (offline/story only)</string>
+     <string name="preferences_aim_recoil_credit_summary">Aim assist + anti-recoil behaviour adapted from ScottishTryHard v4.0 by Taylordrift21 (free script). Offline/story only — never online. All default off = stock. Order: Taylor/Batts micro-movement → strafe → headshot → anti-recoil → clamp.</string>
+     <string name="preferences_aim_standard_ar_enabled_title">Standard anti-recoil (offline/story only)</string>
+-    <string name="preferences_aim_standard_ar_enabled_summary">Pulls aim down/sideways while firing to cancel recoil. Vertical/Horizontal below; script default 0 = set per gun</string>
++    <string name="preferences_aim_standard_ar_enabled_summary">Stops the gun climbing while you fire. Set Vertical below for each gun. Offline/story only</string>
+     <string name="preferences_aim_standard_ar_enabled_key">aim_standard_ar_enabled</string>
+     <string name="preferences_aim_standard_ar_vertical_title">AR vertical strength</string>
+-    <string name="preferences_aim_standard_ar_vertical_summary">-99 to 99. Positive pulls down. Start 15-25 and tune per gun/sensitivity</string>
++    <string name="preferences_aim_standard_ar_vertical_summary">How hard it pulls down. Start 15-25, tune per gun. Still climbing = raise it, pulling down = lower it</string>
+     <string name="preferences_aim_standard_ar_vertical_key">aim_standard_ar_vertical</string>
+     <string name="preferences_aim_standard_ar_horizontal_title">AR horizontal strength</string>
+-    <string name="preferences_aim_standard_ar_horizontal_summary">-99 to 99. Positive pulls right, negative left</string>
++    <string name="preferences_aim_standard_ar_horizontal_summary">Sideways pull, only if the gun drifts one way. Positive = right, negative = left</string>
+     <string name="preferences_aim_standard_ar_horizontal_key">aim_standard_ar_horizontal</string>
+     <string name="preferences_aim_standard_ar_activation_title">AR activation</string>
+     <string name="preferences_aim_standard_ar_activation_summary">When standard anti-recoil runs</string>
+@@ -187,7 +190,7 @@
+     <string name="preferences_aim_standard_ar_mode_summary">Legacy = fixed strength. Rumble = strength grows with controller rumble while firing</string>
+     <string name="preferences_aim_standard_ar_mode_key">aim_standard_ar_mode</string>
+     <string name="preferences_aim_step_ar_enabled_title">Advanced step anti-recoil (offline/story only)</string>
+-    <string name="preferences_aim_step_ar_enabled_summary">Recoil strength changes start/mid/end over the first seconds of fire</string>
++    <string name="preferences_aim_step_ar_enabled_summary">Anti-recoil that changes strength over the first seconds of fire. Values in Advanced. Offline/story only</string>
+     <string name="preferences_aim_step_ar_enabled_key">aim_step_ar_enabled</string>
+     <string name="preferences_aim_step_ar_vertical_start_title">Step V start</string>
+     <string name="preferences_aim_step_ar_vertical_start_summary">Vertical strength, first phase</string>
+@@ -220,10 +223,10 @@
+     <string name="preferences_aim_step_ar_mode_summary">Standard fixed, Rumble adds rumble/2, Hybrid rumble on start phase only</string>
+     <string name="preferences_aim_step_ar_mode_key">aim_step_ar_mode</string>
+     <string name="preferences_aim_recoil_on_fly_enabled_title">Recoil on the fly</string>
+-    <string name="preferences_aim_recoil_on_fly_enabled_summary">While aiming, D-pad Up/Down adjusts AR vertical by 2 and saves it</string>
++    <string name="preferences_aim_recoil_on_fly_enabled_summary">While aiming, D-pad Up/Down changes Vertical by 2 and saves it</string>
+     <string name="preferences_aim_recoil_on_fly_enabled_key">aim_recoil_on_fly_enabled</string>
+     <string name="preferences_aim_taylor_enabled_title">Taylor Assist (offline/story only)</string>
+-    <string name="preferences_aim_taylor_enabled_summary">Rotational aim assist: tiny circular stick movement while aiming/firing</string>
++    <string name="preferences_aim_taylor_enabled_summary">Aim assist: tiny stick movement helps your aim stick to enemies. Offline/story only</string>
+     <string name="preferences_aim_taylor_enabled_key">aim_taylor_enabled</string>
+     <string name="preferences_aim_taylor_version_title">Taylor version</string>
+     <string name="preferences_aim_taylor_version_summary">Script versions V4/V5/V5+Boost/V6/V6++ (polar/direct phases)</string>
+@@ -238,13 +241,13 @@
+     <string name="preferences_aim_taylor_shape_direction_summary">Flip curve direction with right-stick X direction</string>
+     <string name="preferences_aim_taylor_shape_direction_key">aim_taylor_shape_direction</string>
+     <string name="preferences_aim_taylor_ads_speed_title">Taylor ADS speed</string>
+-    <string name="preferences_aim_taylor_ads_speed_summary">Angle speed while stick near centre</string>
++    <string name="preferences_aim_taylor_ads_speed_summary">How fast it moves while aiming. Lower = smoother</string>
+     <string name="preferences_aim_taylor_ads_speed_key">aim_taylor_ads_speed</string>
+     <string name="preferences_aim_taylor_speed_title">Taylor speed</string>
+     <string name="preferences_aim_taylor_speed_summary">Angle speed while stick pushed</string>
+     <string name="preferences_aim_taylor_speed_key">aim_taylor_speed</string>
+     <string name="preferences_aim_taylor_radius_title">Taylor radius</string>
+-    <string name="preferences_aim_taylor_radius_summary">Size of the micro-movement (stick percent)</string>
++    <string name="preferences_aim_taylor_radius_summary">How strong the movement is. Aim shaky? Lower it (try 8-10). Feel nothing? Raise it</string>
+     <string name="preferences_aim_taylor_radius_key">aim_taylor_radius</string>
+     <string name="preferences_aim_taylor_boost_fire_enabled_title">Boost on fire</string>
+     <string name="preferences_aim_taylor_boost_fire_enabled_summary">Radius/speed boost while firing</string>
+@@ -271,7 +274,7 @@
+     <string name="preferences_aim_taylor_activation_summary">When Taylor Assist runs</string>
+     <string name="preferences_aim_taylor_activation_key">aim_taylor_activation</string>
+     <string name="preferences_aim_batts_enabled_title">Batts Assist (offline/story only)</string>
+-    <string name="preferences_aim_batts_enabled_summary">Sticky aim: small square stick movement while aiming/firing</string>
++    <string name="preferences_aim_batts_enabled_summary">Sticky aim helper. Try it alone or with Taylor. Offline/story only</string>
+     <string name="preferences_aim_batts_enabled_key">aim_batts_enabled</string>
+     <string name="preferences_aim_batts_size_title">Batts sticky size</string>
+     <string name="preferences_aim_batts_size_summary">Square size (stick percent)</string>
+@@ -283,7 +286,7 @@
+     <string name="preferences_aim_batts_activation_summary">When Batts Assist runs</string>
+     <string name="preferences_aim_batts_activation_key">aim_batts_activation</string>
+     <string name="preferences_aim_strafe_enabled_title">Strafe Assist (offline/story only)</string>
+-    <string name="preferences_aim_strafe_enabled_summary">Left-stick wiggle at the start of firing</string>
++    <string name="preferences_aim_strafe_enabled_summary">Small left-stick wiggle when you start firing, helps aim stick. Offline/story only</string>
+     <string name="preferences_aim_strafe_enabled_key">aim_strafe_enabled</string>
+     <string name="preferences_aim_strafe_active_time_title">Strafe active time</string>
+     <string name="preferences_aim_strafe_active_time_summary">Milliseconds after fire starts</string>
+@@ -292,7 +295,7 @@
+     <string name="preferences_aim_strafe_strength_summary">Left-stick wiggle size (stick percent)</string>
+     <string name="preferences_aim_strafe_strength_key">aim_strafe_strength</string>
+     <string name="preferences_aim_headshot_enabled_title">Headshot Assist (offline/story only)</string>
+-    <string name="preferences_aim_headshot_enabled_summary">Upward aim offset at the start of firing</string>
++    <string name="preferences_aim_headshot_enabled_summary">Nudges aim up toward head level when you start firing. Offline/story only</string>
+     <string name="preferences_aim_headshot_enabled_key">aim_headshot_enabled</string>
+     <string name="preferences_aim_headshot_strength_title">Headshot strength</string>
+     <string name="preferences_aim_headshot_strength_summary">Upward offset (stick percent)</string>
+@@ -301,7 +304,7 @@
+     <string name="preferences_aim_headshot_hold_time_summary">Milliseconds after fire starts</string>
+     <string name="preferences_aim_headshot_hold_time_key">aim_headshot_hold_time</string>
+     <string name="preferences_aim_auto_aim_enabled_title">Auto Aim (offline/story only)</string>
+-    <string name="preferences_aim_auto_aim_enabled_summary">Firing forces ADS on</string>
++    <string name="preferences_aim_auto_aim_enabled_summary">Firing automatically aims down sights for you. Offline/story only</string>
+     <string name="preferences_aim_auto_aim_enabled_key">aim_auto_aim_enabled</string>
+     <string-array name="preferences_aim_ar_activation_entries">
+         <item>ADS + Fire</item>
+@@ -417,4 +420,11 @@
+     <string name="controller_only_trigger_mods_panel_title">Controller mods — on/off</string>
+     <string name="controller_only_trigger_mods_panel_note">On/off only, applies live. Sliders stay in Settings.</string>
+     <string name="controller_only_trigger_mods_close">Close</string>
++    <string name="preferences_category_title_basic_mods">Adaptor controller mod — basic</string>
++    <string name="preferences_category_title_advanced_mods">Adaptor controller mod — advanced</string>
++    <string name="preferences_basic_mods_note_summary">Your trigger mods. Quick flip while playing: Controller mods button on the black screen.</string>
++    <string name="preferences_advanced_mods_note_summary">Aim assist + anti-recoil adapted from ScottishTryHard v4.0 by Taylordrift21 (free script). Offline/story only — never online. These only run while Show advanced settings is ON; turn it off and they are disabled completely. Values stay saved either way.</string>
++    <string name="preferences_settings_show_advanced_title">Show advanced settings</string>
++    <string name="preferences_settings_show_advanced_summary">Off = simple settings only, aim/recoil mods disabled completely. On = fine-tuning + aim/recoil mods</string>
++    <string name="preferences_settings_show_advanced_key">settings_show_advanced</string>
+ </resources>
+--- a/android/app/src/main/res/xml/preferences.xml
++++ b/android/app/src/main/res/xml/preferences.xml
+@@ -2,6 +2,87 @@
+ <PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto"
+     xmlns:tools="http://schemas.android.com/tools"
+     xmlns:android="http://schemas.android.com/apk/res/android">
++    <!-- Patch 08: two-tier settings. Ashton: "i dont like
++         the zen stuff, only my mods" + "Keep Zen hidden in
++         Advanced only". Basic (top, always visible) holds
++         ONLY his trigger mods + the Show advanced switch.
++         Advanced (hidden until that switch is on, default
++         off) holds trigger fine-tuning and ALL aim/recoil
++         (Zen) mods. While Show advanced is off, aim/recoil
++         is forced inactive at runtime (Preferences gate),
++         whatever the stored toggles say. Each preference
++         exists exactly once, same keys as before. -->
++    <PreferenceCategory
++        app:key="category_basic_mods"
++        app:title="@string/preferences_category_title_basic_mods">
++        <Preference
++            app:key="basic_mods_note"
++            app:summary="@string/preferences_basic_mods_note_summary"
++            app:selectable="false" />
++        <SwitchPreference
++            app:key="@string/preferences_trigger_calibration_enabled_key"
++            app:title="@string/preferences_trigger_calibration_enabled_title"
++            app:summary="@string/preferences_trigger_calibration_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <Preference
++            app:key="trigger_calibration_reset"
++            app:title="@string/preferences_trigger_calibration_reset_title"
++            app:summary="@string/preferences_trigger_calibration_reset_summary"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_trigger_deadzone_curve_enabled_key"
++            app:title="@string/preferences_trigger_deadzone_curve_enabled_title"
++            app:summary="@string/preferences_trigger_deadzone_curve_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_trigger_release_smoothing_enabled_key"
++            app:title="@string/preferences_trigger_release_smoothing_enabled_title"
++            app:summary="@string/preferences_trigger_release_smoothing_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_trigger_hair_l2_enabled_key"
++            app:title="@string/preferences_trigger_hair_l2_enabled_title"
++            app:summary="@string/preferences_trigger_hair_l2_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_trigger_hair_r2_enabled_key"
++            app:title="@string/preferences_trigger_hair_r2_enabled_title"
++            app:summary="@string/preferences_trigger_hair_r2_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_trigger_rapid_fire_enabled_key"
++            app:title="@string/preferences_trigger_rapid_fire_enabled_title"
++            app:summary="@string/preferences_trigger_rapid_fire_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_trigger_rapid_fire_rate_key"
++            app:title="@string/preferences_trigger_rapid_fire_rate_title"
++            app:summary="@string/preferences_trigger_rapid_fire_rate_summary"
++            app:min="5"
++            android:max="20"
++            app:defaultValue="10"
++            app:showSeekBarValue="true"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_trigger_rapid_fire_aim_share_switch_enabled_key"
++            app:title="@string/preferences_trigger_rapid_fire_aim_share_switch_enabled_title"
++            app:summary="@string/preferences_trigger_rapid_fire_aim_share_switch_enabled_summary"
++            app:defaultValue="true"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
++            app:key="@string/preferences_settings_show_advanced_key"
++            app:title="@string/preferences_settings_show_advanced_title"
++            app:summary="@string/preferences_settings_show_advanced_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++    </PreferenceCategory>
++
+     <PreferenceCategory
+         app:key="category_general"
+         app:title="@string/preferences_category_title_general">
+@@ -42,33 +123,12 @@
+     </PreferenceCategory>
+ 
+     <PreferenceCategory
+-        app:key="category_trigger_mods"
+-        app:title="@string/preferences_category_title_trigger_mods">
+-        <Preference
+-            app:key="trigger_mods_order"
+-            app:summary="@string/preferences_trigger_mods_order_summary"
++        app:key="category_advanced_mods"
++        app:title="@string/preferences_category_title_advanced_mods">
++        <Preference
++            app:key="advanced_mods_note"
++            app:summary="@string/preferences_advanced_mods_note_summary"
+             app:selectable="false" />
+-
+-        <SwitchPreference
+-            app:key="@string/preferences_trigger_calibration_enabled_key"
+-            app:title="@string/preferences_trigger_calibration_enabled_title"
+-            app:summary="@string/preferences_trigger_calibration_enabled_summary"
+-            app:defaultValue="false"
+-            app:icon="@drawable/ic_gamepad" />
+-
+-        <Preference
+-            app:key="trigger_calibration_reset"
+-            app:title="@string/preferences_trigger_calibration_reset_title"
+-            app:summary="@string/preferences_trigger_calibration_reset_summary"
+-            app:icon="@drawable/ic_gamepad" />
+-
+-        <SwitchPreference
+-            app:key="@string/preferences_trigger_deadzone_curve_enabled_key"
+-            app:title="@string/preferences_trigger_deadzone_curve_enabled_title"
+-            app:summary="@string/preferences_trigger_deadzone_curve_enabled_summary"
+-            app:defaultValue="false"
+-            app:icon="@drawable/ic_gamepad" />
+-
+         <SeekBarPreference
+             app:key="@string/preferences_trigger_deadzone_percent_key"
+             app:title="@string/preferences_trigger_deadzone_percent_title"
+@@ -78,7 +138,6 @@
+             app:defaultValue="5"
+             app:showSeekBarValue="true"
+             app:icon="@drawable/ic_gamepad" />
+-
+         <ListPreference
+             app:key="@string/preferences_trigger_curve_preset_key"
+             app:title="@string/preferences_trigger_curve_preset_title"
+@@ -86,14 +145,6 @@
+             app:entryValues="@array/preferences_trigger_curve_values"
+             app:defaultValue="slow"
+             app:icon="@drawable/ic_gamepad" />
+-
+-        <SwitchPreference
+-            app:key="@string/preferences_trigger_release_smoothing_enabled_key"
+-            app:title="@string/preferences_trigger_release_smoothing_enabled_title"
+-            app:summary="@string/preferences_trigger_release_smoothing_enabled_summary"
+-            app:defaultValue="false"
+-            app:icon="@drawable/ic_gamepad" />
+-
+         <SeekBarPreference
+             app:key="@string/preferences_trigger_release_smoothing_strength_key"
+             app:title="@string/preferences_trigger_release_smoothing_strength_title"
+@@ -103,21 +154,6 @@
+             app:defaultValue="5"
+             app:showSeekBarValue="true"
+             app:icon="@drawable/ic_gamepad" />
+-
+-        <SwitchPreference
+-            app:key="@string/preferences_trigger_hair_l2_enabled_key"
+-            app:title="@string/preferences_trigger_hair_l2_enabled_title"
+-            app:summary="@string/preferences_trigger_hair_l2_enabled_summary"
+-            app:defaultValue="false"
+-            app:icon="@drawable/ic_gamepad" />
+-
+-        <SwitchPreference
+-            app:key="@string/preferences_trigger_hair_r2_enabled_key"
+-            app:title="@string/preferences_trigger_hair_r2_enabled_title"
+-            app:summary="@string/preferences_trigger_hair_r2_enabled_summary"
+-            app:defaultValue="false"
+-            app:icon="@drawable/ic_gamepad" />
+-
+         <SeekBarPreference
+             app:key="@string/preferences_trigger_hair_threshold_percent_key"
+             app:title="@string/preferences_trigger_hair_threshold_percent_title"
+@@ -127,32 +163,6 @@
+             app:defaultValue="10"
+             app:showSeekBarValue="true"
+             app:icon="@drawable/ic_gamepad" />
+-
+-        <SwitchPreference
+-            app:key="@string/preferences_trigger_rapid_fire_enabled_key"
+-            app:title="@string/preferences_trigger_rapid_fire_enabled_title"
+-            app:summary="@string/preferences_trigger_rapid_fire_enabled_summary"
+-            app:defaultValue="false"
+-            app:icon="@drawable/ic_gamepad" />
+-
+-        <SeekBarPreference
+-            app:key="@string/preferences_trigger_rapid_fire_rate_key"
+-            app:title="@string/preferences_trigger_rapid_fire_rate_title"
+-            app:summary="@string/preferences_trigger_rapid_fire_rate_summary"
+-            app:min="5"
+-            android:max="20"
+-            app:defaultValue="10"
+-            app:showSeekBarValue="true"
+-            app:icon="@drawable/ic_gamepad" />
+-    </PreferenceCategory>
+-
+-    <PreferenceCategory
+-        app:key="category_aim_recoil"
+-        app:title="@string/preferences_category_title_aim_recoil">
+-        <Preference
+-            app:key="aim_recoil_credit"
+-            app:summary="@string/preferences_aim_recoil_credit_summary"
+-            app:selectable="false" />
+         <SwitchPreference
+             app:key="@string/preferences_aim_standard_ar_enabled_key"
+             app:title="@string/preferences_aim_standard_ar_enabled_title"
+@@ -194,6 +204,12 @@
+             app:defaultValue="legacy"
+             app:icon="@drawable/ic_gamepad" />
+         <SwitchPreference
++            app:key="@string/preferences_aim_recoil_on_fly_enabled_key"
++            app:title="@string/preferences_aim_recoil_on_fly_enabled_title"
++            app:summary="@string/preferences_aim_recoil_on_fly_enabled_summary"
++            app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <SwitchPreference
+             app:key="@string/preferences_aim_step_ar_enabled_key"
+             app:title="@string/preferences_aim_step_ar_enabled_title"
+             app:summary="@string/preferences_aim_step_ar_enabled_summary"
+@@ -288,16 +304,28 @@
+             app:defaultValue="standard"
+             app:icon="@drawable/ic_gamepad" />
+         <SwitchPreference
+-            app:key="@string/preferences_aim_recoil_on_fly_enabled_key"
+-            app:title="@string/preferences_aim_recoil_on_fly_enabled_title"
+-            app:summary="@string/preferences_aim_recoil_on_fly_enabled_summary"
+-            app:defaultValue="false"
+-            app:icon="@drawable/ic_gamepad" />
+-        <SwitchPreference
+             app:key="@string/preferences_aim_taylor_enabled_key"
+             app:title="@string/preferences_aim_taylor_enabled_title"
+             app:summary="@string/preferences_aim_taylor_enabled_summary"
+             app:defaultValue="false"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_taylor_radius_key"
++            app:title="@string/preferences_aim_taylor_radius_title"
++            app:summary="@string/preferences_aim_taylor_radius_summary"
++            app:min="1"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="15"
++            app:icon="@drawable/ic_gamepad" />
++        <SeekBarPreference
++            app:key="@string/preferences_aim_taylor_ads_speed_key"
++            app:title="@string/preferences_aim_taylor_ads_speed_title"
++            app:summary="@string/preferences_aim_taylor_ads_speed_summary"
++            app:min="1"
++            android:max="99"
++            app:showSeekBarValue="true"
++            app:defaultValue="8"
+             app:icon="@drawable/ic_gamepad" />
+         <ListPreference
+             app:key="@string/preferences_aim_taylor_version_key"
+@@ -330,27 +358,9 @@
+             app:defaultValue="false"
+             app:icon="@drawable/ic_gamepad" />
+         <SeekBarPreference
+-            app:key="@string/preferences_aim_taylor_ads_speed_key"
+-            app:title="@string/preferences_aim_taylor_ads_speed_title"
+-            app:summary="@string/preferences_aim_taylor_ads_speed_summary"
+-            app:min="1"
+-            android:max="99"
+-            app:showSeekBarValue="true"
+-            app:defaultValue="8"
+-            app:icon="@drawable/ic_gamepad" />
+-        <SeekBarPreference
+             app:key="@string/preferences_aim_taylor_speed_key"
+             app:title="@string/preferences_aim_taylor_speed_title"
+             app:summary="@string/preferences_aim_taylor_speed_summary"
+-            app:min="1"
+-            android:max="99"
+-            app:showSeekBarValue="true"
+-            app:defaultValue="15"
+-            app:icon="@drawable/ic_gamepad" />
+-        <SeekBarPreference
+-            app:key="@string/preferences_aim_taylor_radius_key"
+-            app:title="@string/preferences_aim_taylor_radius_title"
+-            app:summary="@string/preferences_aim_taylor_radius_summary"
+             app:min="1"
+             android:max="99"
+             app:showSeekBarValue="true"
+@@ -521,4 +531,4 @@
+             app:title="@string/preferences_import_settings_title"
+             app:icon="@drawable/ic_import"/>
+     </PreferenceCategory>
+-</PreferenceScreen>
+\ No newline at end of file
++</PreferenceScreen>
