@@ -659,7 +659,7 @@
 -    <string name="preferences_trigger_rapid_fire_rate_summary">Shots per second while aiming and holding R2</string>
 +    <string name="preferences_trigger_rapid_fire_rate_summary">Shots per second</string>
 +    <string name="preferences_trigger_rapid_fire_aim_share_switch_enabled_title">Aim + Share switches rapid fire</string>
-+    <string name="preferences_trigger_rapid_fire_aim_share_switch_enabled_summary">While aiming, tap Share to turn rapid fire on/off for each gun. Starts off every connect. Share is blocked while aiming so the PS menu won't open.</string>
++    <string name="preferences_trigger_rapid_fire_aim_share_switch_enabled_summary">While aiming, tap Share to turn rapid fire on/off for each gun. Starts off every connect. Share is blocked while aiming so the PS menu won\'t open.</string>
      <string-array name="preferences_trigger_curve_entries">
          <item>Linear</item>
          <item>Fast ramp</item>
