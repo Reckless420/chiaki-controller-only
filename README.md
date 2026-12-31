@@ -2,7 +2,8 @@
 
 Controller-only adaptor + trigger mods (patch 02) +
 stream dropdown (patch 03) + aim assist/anti-recoil
-(patch 04) + launch-crash fixes (patches 05-07, controller7). App name
+(patch 04) + launch-crash fixes (patches 05-07) + simple
+two-tier settings (patch 08, controller8). App name
 stays **Chiaki Controller**, repo stays
 `Reckless420/chiaki-controller-only`.
 
@@ -110,7 +111,8 @@ triggers in a zone, then slowly let go). Calibration is the
 main fix; hair triggers are for shooters.
 
 Each mod is its own toggle in Settings → **Adaptor
-controller mod — triggers**, **all default OFF = completely
+controller mod — basic** (patch 08; fine-tuning sliders
+under **Show advanced settings**), **all default OFF = completely
 stock input**. No trigger swap, no profiles (both dropped in
 planning). Sliders/values are set in Settings; since patch
 03 the black status screen also has a **Trigger mods ▾**
@@ -145,10 +147,19 @@ for L2/R2, so a screenshot proves what the mod did.
 - **Hair L2 / Hair R2** — separate toggles, threshold slider
   5–50% (default 10%, 3-point hysteresis). Slight press =
   full. For shooters; leave off for GTA driving/workout.
-- **Rapid fire** — rate 5–20/sec (default 10), **only while
-  aiming (L2 held)** and R2 held; hip-fire stays normal,
-  stops instantly on either release. **Offline/story only,
-  never online.**
+- **Rapid fire** — rate 5–20/sec (default 10, Ashton's
+  sweet spot), **only while aiming (L2 held)** and R2 held;
+  hip-fire stays normal, stops instantly on either release.
+  **Aim + Share switches rapid fire** (Basic toggle, default
+  ON, patch 08): while aiming, tap Share to arm/disarm
+  rapid fire per gun — Share is blocked while aiming so
+  the PS menu won't open, Share still works normally when
+  not aiming, Cross/jump is untouched, phone buzzes (two short
+  = ARMED, one long = DISARMED) and the status line shows
+  ARMED/DISARMED. Starts DISARMED every connect and on
+  disconnect/pause, so other guns stay normal; turn the
+  toggle off for the old always-on-while-aiming behaviour.
+  **Offline/story only, never online.**
 
 Order of operations: calibration/saturation →
 deadzone/curve → hair override (per side) → release
@@ -172,9 +183,9 @@ micro-movement that keeps the game's own rotational assist
 engaged; it is not AI/target detection (video is dropped).
 **Offline/story only, never online** — same rule as rapid
 fire. Each mod its own toggle in Settings → **Adaptor
-controller mod — aim assist + anti-recoil**, all default
+controller mod — basic** (patch 08), all default
 OFF = stock sticks; on/off switches also in the stream
-screen **Controller mods ▾** dropdown (14 switches now,
+screen **Controller mods ▾** dropdown (6 trigger switches; patch 08 removed the aim/recoil ones,
 panel scrolls; sliders stay in Settings), applying live.
 
 - **Standard anti-recoil** — vertical/horizontal strength
@@ -257,6 +268,44 @@ Fire (script fire-type 0).
 6. Auto Aim: hip-fire should snap ADS on. All toggles off
    = stock sticks exactly. Screenshot status (active mods
    line) + session log if anything sticks or fights.
+
+## Simple settings (patch 08, controller8)
+
+Ashton: *"Can you make the settings more simple"* then
+*"Yeah i dont like the zen stuff, only my mods"* /
+*"Keep Zen hidden in Advanced only"*. Settings is now
+two tiers:
+
+- **Adaptor controller mod — basic** (top, always
+  visible): ONLY his trigger mods — calibration + reset,
+  deadzone + curve, release smoothing, hair L2/R2, rapid
+  fire + rate slider + Aim + Share switch — plain language,
+  plus the
+  **Show advanced settings** switch at the bottom. The
+  stream dropdown is back to the same 6 trigger switches
+  (aim/recoil switches removed from it).
+- **Show advanced settings** (default OFF): reveals
+  **Adaptor controller mod — advanced** with trigger
+  fine-tuning (deadzone %, curve, smoothing strength,
+  hair threshold) and ALL aim/recoil (Zen) mods —
+  standard/step anti-recoil, recoil on the fly, Taylor,
+  Batts, strafe, headshot, auto aim, every slider/picker.
+  Credit + offline/story-only warning sit at the top of
+  Advanced. Flipping the switch shows/hides live.
+
+**Safety gate:** while Show advanced is OFF, aim/recoil
+mods are disabled completely at runtime — the engine
+gets all-off settings whatever toggles were stored
+earlier (e.g. recoil on the fly left on in controller7),
+so nothing Zen can silently stay active in normal use.
+Turning Advanced back on restores the stored states.
+Zen toggles changed in Advanced apply live on the next
+dropdown flip / engine reload, and always on reconnect.
+
+Nothing was removed and no setting changed key: each
+preference exists exactly once, values stay saved while
+Advanced is hidden, existing installs keep every
+setting.
 
 ## Build
 
