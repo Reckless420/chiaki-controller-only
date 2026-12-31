@@ -1,0 +1,205 @@
+# Patch 06 - Launch crash capture + no native at launch (controller6)
+#
+# Ashton (2026-12-31): controller5 (run #7, patches 01-05)
+# still black-flashes and closes on icon tap on his S25+,
+# after uninstall + fresh install (stale install ruled
+# out), and the patch 05 "Launch error" screen never shows.
+# Deep diff vs the working aim-assist build and pristine
+# stock: launch path differs only in app id/version,
+# FileProvider authority, strings, Preferences additions
+# and decoder removal; manifest/theme/main layout/gradle
+# otherwise stock, no Application subclass, no startup
+# providers, all manifest classes/resources exist. So the
+# failure is before/outside the patch 05 catch, async after
+# onCreate returns, or a native crash (e.g. discovery
+# auto-starting native code in MainViewModel init) that no
+# Java catch can see.
+#
+# Fix/diagnose: ControllerApplication uncaught-exception
+# capture to last_crash.txt; next launch MainActivity safe
+# mode shows the saved trace and skips ViewModel/discovery
+# init until tapped to clear + retry; whole onCreate
+# guarded incl. inflation; discovery default OFF so launch
+# touches no native code (menu toggle re-enables; manual
+# console/register work without it); explicit abiFilters
+# arm64-v8a first; extractNativeLibs=true. CI workflow
+# (upload-repo) also inspects the built APK and fails if
+# lib/arm64-v8a/libchiaki-jni.so, libc++_shared.so or dex
+# are missing. Version 1.10.1-controller6.
+#
+# Apply after patches 01+02+03+04+05, from the repo root.
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -28,8 +28,16 @@
+         applicationId "com.metallic.chiaki.controller"
+         minSdk 24
+         targetSdk 35
+-        versionCode 16
+-        versionName "$chiakiVersion-controller5"
++        versionCode 17
++        versionName "$chiakiVersion-controller6"
++        // Patch 06: explicit ABIs, arm64-v8a first (S25+).
++        // Stock relied on the AGP default set; if the built
++        // APK ever lacked the arm64 native library the app
++        // would die instantly on icon tap. CI now also
++        // inspects the APK for lib/arm64-v8a/libchiaki-jni.so.
++        ndk {
++            abiFilters "arm64-v8a", "armeabi-v7a", "x86_64", "x86"
++        }
+         externalNativeBuild {
+             cmake {
+                 arguments "-DCHIAKI_ENABLE_TESTS=OFF",
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -15,6 +15,8 @@
+     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
+ 
+     <application
++        android:name=".ControllerApplication"
++        android:extractNativeLibs="true"
+         android:allowBackup="true"
+         android:icon="@mipmap/ic_launcher"
+         android:label="@string/app_name"
+--- /dev/null
++++ b/android/app/src/main/java/com/metallic/chiaki/ControllerApplication.kt
+@@ -0,0 +1,62 @@
++// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
++
++package com.metallic.chiaki
++
++import android.app.Application
++import java.io.File
++import java.io.PrintWriter
++import java.io.StringWriter
++
++// Patch 06 (launch crash, controller6): controller5 still
++// black-flashes and closes on icon tap on Ashton's S25+
++// (fresh install, stale install ruled out), and the patch 05
++// "Launch error" screen never shows. So the failure is
++// either before that catch renders, asynchronous after
++// onCreate returns, or a native crash no Java catch can see.
++//
++// This Application installs the earliest possible Java crash
++// capture: any uncaught exception writes its full stack
++// trace to filesDir/last_crash.txt before the process dies.
++// Next launch, MainActivity sees that file, shows the trace
++// on screen (screenshot-able) and stays in safe mode
++// (no ViewModel/discovery init) until Ashton taps to clear
++// it and retry. A native segfault still cannot be captured
++// this way — patch 06 also stops auto-starting native
++// discovery at launch (see Preferences.discoveryEnabled)
++// so launch no longer touches native code at all.
++class ControllerApplication : Application()
++{
++	override fun onCreate()
++	{
++		super.onCreate()
++		val previous = Thread.getDefaultUncaughtExceptionHandler()
++		Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
++			try
++			{
++				val trace = StringWriter()
++				throwable.printStackTrace(PrintWriter(trace))
++				File(filesDir, CRASH_FILE).writeText(
++					"thread=${thread.name}\n" +
++					"${throwable.javaClass.name}: ${throwable.message}\n" +
++					trace.toString()
++				)
++			}
++			catch(_: Throwable)
++			{
++				// Never let crash capture itself crash.
++			}
++			if(previous != null)
++				previous.uncaughtException(thread, throwable)
++			else
++			{
++				android.os.Process.killProcess(android.os.Process.myPid())
++				System.exit(1)
++			}
++		}
++	}
++
++	companion object
++	{
++		const val CRASH_FILE = "last_crash.txt"
++	}
++}
+--- a/android/app/src/main/java/com/metallic/chiaki/common/Preferences.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/common/Preferences.kt
+@@ -61,7 +61,12 @@
+ 
+ 	val discoveryEnabledKey get() = resources.getString(R.string.preferences_discovery_enabled_key)
+ 	var discoveryEnabled
+-		get() = sharedPreferences.getBoolean(discoveryEnabledKey, true)
++		// Patch 06: default OFF. Discovery auto-started native
++		// code during MainActivity.onCreate; with it off, launch
++		// touches no native library at all. Ashton can turn
++		// Discovery on from the main menu once the app opens;
++		// manual console + registration work without it.
++		get() = sharedPreferences.getBoolean(discoveryEnabledKey, false)
+ 		set(value) { sharedPreferences.edit().putBoolean(discoveryEnabledKey, value).apply() }
+ 
+ 
+--- a/android/app/src/main/java/com/metallic/chiaki/main/MainActivity.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/main/MainActivity.kt
+@@ -14,7 +14,9 @@
+ import androidx.lifecycle.ViewModelProvider
+ import androidx.recyclerview.widget.LinearLayoutManager
+ import com.google.android.material.dialog.MaterialAlertDialogBuilder
++import com.metallic.chiaki.ControllerApplication
+ import com.metallic.chiaki.R
++import java.io.File
+ import com.metallic.chiaki.common.*
+ import com.metallic.chiaki.common.ext.putRevealExtra
+ import com.metallic.chiaki.common.ext.viewModelFactory
+@@ -36,8 +38,49 @@
+ 	override fun onCreate(savedInstanceState: Bundle?)
+ 	{
+ 		super.onCreate(savedInstanceState)
++		// Patch 06: guard ALL of onCreate, including layout
++		// inflation/theme, not just ViewModel init. Any Java
++		// failure shows as plain text instead of a black flash.
++		try
++		{
++			onCreateGuarded(savedInstanceState)
++		}
++		catch(t: Throwable)
++		{
++			android.util.Log.e("MainActivity", "Launch failed", t)
++			val text = android.widget.TextView(this)
++			text.text = "Launch error (screenshot this):\n" +
++				"${t.javaClass.name}: ${t.message}\n" +
++				t.stackTrace.take(12).joinToString("\n") { it.toString() }
++			text.setPadding(48, 48, 48, 48)
++			setContentView(text)
++		}
++	}
++
++	private fun onCreateGuarded(savedInstanceState: Bundle?)
++	{
+ 		binding = ActivityMainBinding.inflate(layoutInflater)
+ 		setContentView(binding.root)
++
++		// Patch 06 safe mode: a previous launch crashed and
++		// ControllerApplication saved the trace. Show it and
++		// do NOT init ViewModel/discovery/native this launch,
++		// so the screen stays up for a screenshot. Tap the
++		// text to clear the trace and retry a normal launch.
++		val crashFile = File(filesDir, ControllerApplication.CRASH_FILE)
++		if(crashFile.exists())
++		{
++			val trace = try { crashFile.readText() } catch(_: Throwable) { "(unreadable)" }
++			binding.emptyInfoLayout.visibility = View.VISIBLE
++			binding.emptyInfoTextView.text =
++				"Previous launch crashed (screenshot this, then tap to clear + retry):\n" +
++				trace.take(3000)
++			binding.emptyInfoTextView.setOnClickListener {
++				crashFile.delete()
++				recreate()
++			}
++			return
++		}
+ 
+ 		title = ""
+ 		setSupportActionBar(binding.toolbar)
