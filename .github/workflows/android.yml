@@ -78,10 +78,6 @@ jobs:
         working-directory: src
         run: patch -p1 < ../controller/patches/08-simple-settings.patch
 
-      - name: Apply simple-settings patch
-        working-directory: src
-        run: patch -p1 < ../controller/patches/08-simple-settings.patch
-
       - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:
