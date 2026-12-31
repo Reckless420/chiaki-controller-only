@@ -1,0 +1,85 @@
+# Build Chiaki Controller (controller-only adaptor) Android APK
+#
+# SEPARATE repo from frame-gen (Reckless420/chiaki-ng) and
+# aim-assist (Reckless420/chiaki-aim-assist). This repo holds
+# only the controller-only patch + this workflow; the build
+# checks out clean stock chiaki-ng v1.10.1, applies
+# patches/01-controller-only.patch, and builds the debug APK.
+# No video on the phone, no on-screen buttons, DS4 touchpad
+# forwarded, play on the TV.
+#
+# Green here means compiled only, not phone-proven.
+
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'patches/**'
+      - '.github/workflows/android.yml'
+
+jobs:
+  build-android:
+    name: Build Android debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout patch repo
+        uses: actions/checkout@v4
+        with:
+          path: controller
+
+      - name: Checkout stock chiaki-ng v1.10.1
+        uses: actions/checkout@v4
+        with:
+          repository: chiaki-ng/chiaki-ng
+          ref: v1.10.1
+          path: src
+          submodules: recursive
+
+      - name: Apply controller-only patch
+        working-directory: src
+        run: patch -p1 < ../controller/patches/01-controller-only.patch
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK packages and NDK 28.2.13676358
+        env:
+          SDK_ROOT: ${{ github.workspace }}/android-sdk
+        run: |
+          export ANDROID_HOME="$SDK_ROOT"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            cd /tmp
+            curl -sSL -o cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            unzip -q cmdtools.zip -d "$ANDROID_HOME/cmdline-tools"
+            mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          fi
+          yes | sdkmanager --licenses
+          yes | sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      - name: Install protoc (Protocol Buffers compiler)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+          protoc --version
+
+      - name: Build debug APK
+        working-directory: src/android
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: chiaki-controller-android-debug
+          path: src/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
