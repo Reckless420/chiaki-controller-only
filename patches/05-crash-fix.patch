@@ -1,0 +1,257 @@
+# Patch 05 - Launch crash fix (controller5)
+#
+# Ashton (2026-12-31): controller4 (run #5, patches 01-04)
+# crashes instantly on app-icon tap on his S25+, nothing
+# opens. Earlier builds were never phone-tested, so the bug
+# may predate patches 03/04. Audit: patches 03/04 change
+# nothing on the launch path (dropdown panel is in the
+# stream layout only, never inflated by MainActivity;
+# Settings XML/DataStore are not touched at launch; all
+# SeekBar defaults in range, List defaults in entryValues,
+# keys unique). Launch path vs stock differs only in:
+# app id/version, FileProvider authority, Preferences
+# additions (not read at launch except discovery flag),
+# strings, and patch 01 removing mediandk+oboe native
+# linking + decoder code. MainViewModel init auto-starts
+# native discovery during MainActivity.onCreate, and only
+# CreateError was caught - a native load failure
+# (UnsatisfiedLinkError) there is exactly an instant crash
+# with nothing opening.
+#
+# Fix: restore stock native linking (mediandk + oboe prefab,
+# decoder/audio code stays removed) to eliminate the only
+# native-packaging delta from proven stock/aim builds;
+# catch Throwable in ChiakiNative load, DiscoveryManager
+# and MainActivity launch init so any remaining failure
+# shows "Launch error (screenshot this): ..." on the main
+# screen instead of closing the app; fix bare-% strings.
+# Dropdown kept (not implicated; Ashton OK'd dropping it
+# only if it was the cause).
+# Version 1.10.1-controller5.
+#
+# Apply after patches 01+02+03+04, from the repo root.
+--- a/android/app/CMakeLists.txt
++++ b/android/app/CMakeLists.txt
+@@ -14,5 +14,16 @@
+ target_link_libraries(chiaki-jni chiaki-lib)
+ 
+ find_library(ANDROID_LIB_LOG log)
++find_library(ANDROID_LIB_MEDIANDK mediandk)
+ find_library(ANDROID_LIB_ANDROID android)
+-target_link_libraries(chiaki-jni "${ANDROID_LIB_LOG}" "${ANDROID_LIB_ANDROID}")
++target_link_libraries(chiaki-jni "${ANDROID_LIB_LOG}" "${ANDROID_LIB_MEDIANDK}" "${ANDROID_LIB_ANDROID}")
++# Patch 05 (launch crash): link the same native libraries as
++# stock chiaki-ng / the working aim-assist build, even though
++# the decoder/audio-output code stays removed. Removing
++# mediandk+oboe in patch 01 was the only native-packaging
++# delta from proven builds; an undefined symbol or missing
++# libc++_shared would fail loadLibrary during MainActivity
++# creation (discovery auto-starts) = instant crash on icon
++# tap, nothing opens. Stock linking eliminates that delta.
++find_package (oboe REQUIRED CONFIG)
++target_link_libraries(chiaki-jni oboe::oboe)
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -28,8 +28,8 @@
+         applicationId "com.metallic.chiaki.controller"
+         minSdk 24
+         targetSdk 35
+-        versionCode 15
+-        versionName "$chiakiVersion-controller4"
++        versionCode 16
++        versionName "$chiakiVersion-controller5"
+         externalNativeBuild {
+             cmake {
+                 arguments "-DCHIAKI_ENABLE_TESTS=OFF",
+@@ -128,6 +128,7 @@
+     implementation libs.room.ktx
+ 
+     implementation libs.moshi
++    implementation libs.oboe
+     ksp libs.moshi.kotlin.codegen
+ 
+ 
+--- a/android/app/src/main/java/com/metallic/chiaki/discovery/DiscoveryManager.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/discovery/DiscoveryManager.kt
+@@ -33,6 +33,12 @@
+ 	}
+ 
+ 	private var discoveryService: DiscoveryService? = null
++
++	// Patch 05: last discovery/native failure, shown in log;
++	// discovery failure must never crash launch (it auto-starts
++	// from MainViewModel init during MainActivity.onCreate).
++	@Volatile var lastError: String? = null
++		private set
+ 
+ 	private val _discoveryActive = MutableStateFlow(false)
+ 	val discoveryActive: StateFlow<Boolean> get() = _discoveryActive.asStateFlow()
+@@ -72,7 +78,8 @@
+ 			Log.e("DiscoveryManager", "Failed to convert registKey to int", e)
+ 			return
+ 		}
+-		DiscoveryService.wakeup(discoveryService, host, credential, ps5)
++		try { DiscoveryService.wakeup(discoveryService, host, credential, ps5) }
++		catch(t: Throwable) { Log.e("DiscoveryManager", "Wakeup failed", t) }
+ 	}
+ 
+ 	private fun updateService()
+@@ -86,15 +93,22 @@
+ 					HOSTS_MAX, DROP_PINGS, PING_MS, InetSocketAddress("255.255.255.255", PORT)
+ 				)) { hosts -> _discoveredHosts.value = hosts }
+ 			}
+-			catch(e: CreateError)
++			catch(t: Throwable)
+ 			{
+-				Log.e("DiscoveryManager", "Failed to start Discovery Service: $e")
++				// CreateError, UnsatisfiedLinkError (native load),
++				// ExceptionInInitializerError, etc. Launch must
++				// survive: app opens, error is logged/surfaced,
++				// manual console + Settings still reachable.
++				lastError = "${t.javaClass.simpleName}: ${t.message}"
++				Log.e("DiscoveryManager", "Failed to start Discovery Service", t)
++				discoveryService = null
++				_discoveryActive.value = false
+ 			}
+ 		}
+ 		else if((!active || paused) && discoveryService != null)
+ 		{
+ 			val service = discoveryService ?: return
+-			service.dispose()
++			try { service.dispose() } catch(t: Throwable) { Log.e("DiscoveryManager", "Dispose failed", t) }
+ 			discoveryService = null
+ 			if(!active)
+ 				_discoveredHosts.value = listOf()
+--- a/android/app/src/main/java/com/metallic/chiaki/lib/Chiaki.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/lib/Chiaki.kt
+@@ -77,9 +77,23 @@
+ 	data class CreateResult(var errorCode: Int, var ptr: Long)
+ 	companion object
+ 	{
++		// Patch 05 (launch crash): a failed native load must not
++		// poison class init (ExceptionInInitializerError on every
++		// later touch). Record it; callers guard external calls
++		// with catch(Throwable) and surface the error instead of
++		// the app closing instantly on icon tap.
++		@JvmField var loadError: Throwable? = null
+ 		init
+ 		{
+-			System.loadLibrary("chiaki-jni")
++			try
++			{
++				System.loadLibrary("chiaki-jni")
++			}
++			catch(t: Throwable)
++			{
++				loadError = t
++				Log.e("ChiakiNative", "Failed to load chiaki-jni", t)
++			}
+ 		}
+ 		@JvmStatic external fun errorCodeToString(value: Int): String
+ 		@JvmStatic external fun quitReasonToString(value: Int): String
+--- a/android/app/src/main/java/com/metallic/chiaki/main/MainActivity.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/main/MainActivity.kt
+@@ -57,8 +57,23 @@
+ 
+ 		setupBackNavigation()
+ 
+-		viewModel = ViewModelProvider(this, viewModelFactory { MainViewModel(getDatabase(this), Preferences(this)) })
+-			.get(MainViewModel::class.java)
++		// Patch 05 (launch crash): MainViewModel init auto-starts
++		// native discovery and opens Room/preferences. Any failure
++		// there must show on screen, not close the app instantly
++		// on icon tap with nothing to screenshot.
++		try
++		{
++			viewModel = ViewModelProvider(this, viewModelFactory { MainViewModel(getDatabase(this), Preferences(this)) })
++				.get(MainViewModel::class.java)
++		}
++		catch(t: Throwable)
++		{
++			android.util.Log.e("MainActivity", "Launch init failed", t)
++			binding.emptyInfoLayout.visibility = View.VISIBLE
++			binding.emptyInfoTextView.text =
++				"Launch error (screenshot this):\n${t.javaClass.simpleName}: ${t.message}"
++			return
++		}
+ 
+ 		val recyclerViewAdapter = DisplayHostRecyclerViewAdapter(this::hostTriggered, this::wakeupHost, this::editHost, this::deleteHost)
+ 		binding.hostsRecyclerView.adapter = recyclerViewAdapter
+@@ -79,6 +94,7 @@
+ 
+ 	private fun updateEmptyInfo()
+ 	{
++		if(!::viewModel.isInitialized) return
+ 		if(viewModel.displayHosts.value?.isEmpty() ?: true)
+ 		{
+ 			binding.emptyInfoLayout.visibility = View.VISIBLE
+@@ -99,13 +115,13 @@
+ 	override fun onStart()
+ 	{
+ 		super.onStart()
+-		viewModel.discoveryManager.resume()
++		if(::viewModel.isInitialized) viewModel.discoveryManager.resume()
+ 	}
+ 
+ 	override fun onStop()
+ 	{
+ 		super.onStop()
+-		viewModel.discoveryManager.pause()
++		if(::viewModel.isInitialized) viewModel.discoveryManager.pause()
+ 	}
+ 
+ 	private fun setupBackNavigation()
+@@ -128,7 +144,7 @@
+ 		menuInflater.inflate(R.menu.main, menu)
+ 		val discoveryItem = menu.findItem(R.id.action_discover)
+ 		discoveryMenuItem = discoveryItem
+-		val discoveryActive = viewModel.discoveryActive.value ?: false
++		val discoveryActive = if(::viewModel.isInitialized) viewModel.discoveryActive.value ?: false else false
+ 		updateDiscoveryMenuItem(discoveryItem, discoveryActive)
+ 		return true
+ 	}
+@@ -143,7 +159,7 @@
+ 	{
+ 		R.id.action_discover ->
+ 		{
+-			viewModel.discoveryManager.active = !(viewModel.discoveryActive.value ?: false)
++			if(::viewModel.isInitialized) viewModel.discoveryManager.active = !(viewModel.discoveryActive.value ?: false)
+ 			true
+ 		}
+ 
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -244,7 +244,7 @@
+     <string name="preferences_aim_taylor_speed_summary">Angle speed while stick pushed</string>
+     <string name="preferences_aim_taylor_speed_key">aim_taylor_speed</string>
+     <string name="preferences_aim_taylor_radius_title">Taylor radius</string>
+-    <string name="preferences_aim_taylor_radius_summary">Size of the micro-movement (stick %)</string>
++    <string name="preferences_aim_taylor_radius_summary">Size of the micro-movement (stick percent)</string>
+     <string name="preferences_aim_taylor_radius_key">aim_taylor_radius</string>
+     <string name="preferences_aim_taylor_boost_fire_enabled_title">Boost on fire</string>
+     <string name="preferences_aim_taylor_boost_fire_enabled_summary">Radius/speed boost while firing</string>
+@@ -274,7 +274,7 @@
+     <string name="preferences_aim_batts_enabled_summary">Sticky aim: small square stick movement while aiming/firing</string>
+     <string name="preferences_aim_batts_enabled_key">aim_batts_enabled</string>
+     <string name="preferences_aim_batts_size_title">Batts sticky size</string>
+-    <string name="preferences_aim_batts_size_summary">Square size (stick %)</string>
++    <string name="preferences_aim_batts_size_summary">Square size (stick percent)</string>
+     <string name="preferences_aim_batts_size_key">aim_batts_size</string>
+     <string name="preferences_aim_batts_time_title">Batts sticky time</string>
+     <string name="preferences_aim_batts_time_summary">Milliseconds per square step</string>
+@@ -289,13 +289,13 @@
+     <string name="preferences_aim_strafe_active_time_summary">Milliseconds after fire starts</string>
+     <string name="preferences_aim_strafe_active_time_key">aim_strafe_active_time</string>
+     <string name="preferences_aim_strafe_strength_title">Strafe strength</string>
+-    <string name="preferences_aim_strafe_strength_summary">Left-stick wiggle size (stick %)</string>
++    <string name="preferences_aim_strafe_strength_summary">Left-stick wiggle size (stick percent)</string>
+     <string name="preferences_aim_strafe_strength_key">aim_strafe_strength</string>
+     <string name="preferences_aim_headshot_enabled_title">Headshot Assist (offline/story only)</string>
+     <string name="preferences_aim_headshot_enabled_summary">Upward aim offset at the start of firing</string>
+     <string name="preferences_aim_headshot_enabled_key">aim_headshot_enabled</string>
+     <string name="preferences_aim_headshot_strength_title">Headshot strength</string>
+-    <string name="preferences_aim_headshot_strength_summary">Upward offset (stick %)</string>
++    <string name="preferences_aim_headshot_strength_summary">Upward offset (stick percent)</string>
+     <string name="preferences_aim_headshot_strength_key">aim_headshot_strength</string>
+     <string name="preferences_aim_headshot_hold_time_title">Headshot hold time</string>
+     <string name="preferences_aim_headshot_hold_time_summary">Milliseconds after fire starts</string>
